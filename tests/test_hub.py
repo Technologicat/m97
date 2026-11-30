@@ -374,3 +374,105 @@ def test_a_unit_stopped_from_a_shell_is_not_a_crash(monkeypatch, tmp_path):
     hub._listening["raven-mcp"] = False
     asyncio.run(hub._refresh_unit("raven-mcp", settle=0))
     assert hub.state["raven-mcp"] is None and hub.error["raven-mcp"] == ""
+
+
+# --------------------------------------------------------------------------------
+# All services at once
+
+def _logged_actions(events, *, load=0.05):
+    """A start and a stop that log when they begin and end, each taking `load` seconds."""
+    async def start(service, *, lan):
+        events.append(f"start {service.key}")
+        await asyncio.sleep(load)
+        events.append(f"ready {service.key}")
+
+    async def stop(service):
+        events.append(f"stop {service.key}")
+        await asyncio.sleep(load)
+        events.append(f"stopped {service.key}")
+
+    return start, stop
+
+
+def _set_running(hub, key):
+    hub.state[key], hub.ready[key], hub.ready_known[key] = "running", True, True
+
+
+def test_start_all_starts_the_stopped_services_each_after_those_it_needs(monkeypatch, tmp_path):
+    events = []
+    start, stop = _logged_actions(events)
+
+    async def state(service):
+        return "running" if service.key == "raven-server" else None
+
+    async def scenario():
+        hub = make_hub(monkeypatch, tmp_path, start=start, stop=stop, overrides=RAVEN)
+        monkeypatch.setattr(hub_module.services, "state", state)
+        _set_running(hub, "raven-server")
+        await hub.start_all()
+        assert all(not note for note in hub.note.values()), f"notes left behind: {hub.note}"
+
+    asyncio.run(scenario())
+    assert "start raven-server" not in events, "a running service is not started again"
+    assert events.index("ready gufo") < events.index("start openwebui")
+    # raven-mcp's dependency is running already, so it starts at once, alongside gufo.
+    assert events.index("start raven-mcp") < events.index("ready gufo")
+
+
+def test_stop_all_stops_each_service_after_those_that_need_it(monkeypatch, tmp_path):
+    events = []
+    start, stop = _logged_actions(events)
+
+    async def scenario():
+        hub = make_hub(monkeypatch, tmp_path, start=start, stop=stop)
+        for key in ("gufo", "openwebui"):
+            _set_running(hub, key)
+        await hub.stop_all()
+
+    asyncio.run(scenario())
+    assert events == ["stop openwebui", "stopped openwebui", "stop gufo", "stopped gufo"]
+
+
+def test_stop_all_leaves_a_service_started_outside_m97_alone(monkeypatch, tmp_path):
+    events = []
+    start, stop = _logged_actions(events, load=0)
+
+    async def scenario():
+        hub = make_hub(monkeypatch, tmp_path, start=start, stop=stop)
+        _set_running(hub, "gufo")
+        _set_running(hub, "openwebui")
+        hub.state["gufo"] = "outside"
+        await hub.stop_all()
+        return hub
+
+    hub = asyncio.run(scenario())
+    assert events == ["stop openwebui", "stopped openwebui"]
+    assert not hub.error["gufo"]
+
+
+def test_stop_all_during_start_all_keeps_the_waiting_services_from_starting(monkeypatch, tmp_path):
+    events = []
+    gates, start, stop = _gated_actions(events)
+
+    async def stopped(service):
+        return None
+
+    async def scenario():
+        hub = make_hub(monkeypatch, tmp_path, start=start, stop=stop)
+        monkeypatch.setattr(hub_module.services, "state", stopped)
+        start_all = hub.start_all()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert hub.action["gufo"] == "start" and hub.action["openwebui"] is None
+        assert hub.note["openwebui"] == "start all: waiting for gufo", (
+            "Open WebUI is not waiting for gufo, so this fixture cannot tell a cancelled wait from no wait")
+        gates["stop"].set()
+        await hub.stop_all()
+        gates["start"].set()   # a start of Open WebUI begun after all would now run through, and show in `events`
+        await asyncio.wait_for(asyncio.gather(start_all, return_exceptions=True), timeout=1.0)
+        await asyncio.sleep(0.01)
+        return hub
+
+    hub = asyncio.run(scenario())
+    assert events == ["start", "start cancelled", "stop"], "only gufo was started, and its start cancelled"
+    assert hub.note["openwebui"] == ""

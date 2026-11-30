@@ -142,7 +142,12 @@ def build(hub):
 
             # ---- Services
             with ui.card().props("flat bordered").classes("w-full"):
-                ui.label("Services").classes("text-base font-medium")
+                with ui.row().classes("w-full items-center gap-3"):
+                    ui.label("Services").classes("text-base font-medium")
+                    ui.space()
+                    start_all_button = ui.button("Start all", on_click=lambda: act_all("start")).props("unelevated")
+                    stop_all_button = ui.button("Stop all", on_click=lambda: act_all("stop"),
+                                                color="negative").props("outline")
                 rows = {}
                 for key, service in hub.services.items():
                     with ui.row().classes("w-full items-center gap-3"):
@@ -261,22 +266,32 @@ def build(hub):
                 ui.label("m97 off: time m97 did not see, with the machine off or asleep, or m97 not running."
                          ).classes("text-xs opacity-70")
 
-        async def act(key, verb):
+        async def may_act():
+            """Whether a button press may act; off the trusted networks, checks the PIN, telling the viewer if not."""
             decision = await hub.decision()
-            if not decision.allowed and not unlocked["by_pin"]:
-                if not decision.pin_required:
-                    ui.notify(decision.reason, type="warning", multi_line=True)
-                    return
-                if not hub.pin_allowed(client.ip):
-                    ui.notify("Too many wrong PINs. Try again in a few minutes.", type="negative")
-                    return
-                if not access.pin_matches(hub.settings["access"]["pin"], pin_input.value):
-                    hub.pin_failed(client.ip)
-                    ui.notify("Wrong PIN.", type="negative")
-                    return
-                unlocked["by_pin"] = True
-                pin_input.value = ""
-            hub.start_service(key) if verb == "start" else hub.stop_service(key)
+            if decision.allowed or unlocked["by_pin"]:
+                return True
+            if not decision.pin_required:
+                ui.notify(decision.reason, type="warning", multi_line=True)
+                return False
+            if not hub.pin_allowed(client.ip):
+                ui.notify("Too many wrong PINs. Try again in a few minutes.", type="negative")
+                return False
+            if not access.pin_matches(hub.settings["access"]["pin"], pin_input.value):
+                hub.pin_failed(client.ip)
+                ui.notify("Wrong PIN.", type="negative")
+                return False
+            unlocked["by_pin"] = True
+            pin_input.value = ""
+            return True
+
+        async def act(key, verb):
+            if await may_act():
+                hub.start_service(key) if verb == "start" else hub.stop_service(key)
+
+        async def act_all(verb):
+            if await may_act():
+                hub.start_all() if verb == "start" else hub.stop_all()
 
         def refresh_access():
             decision = hub.access
@@ -288,6 +303,13 @@ def build(hub):
         def refresh():
             clock_label.text = datetime.datetime.now().strftime("%H:%M:%S")
             usable = refresh_access()
+            # The same rules as each row's buttons, over all the rows; a service started outside m97 has nothing
+            # for Stop all to do.
+            statuses = {key: hub.status(key) for key in hub.services}
+            start_all_button.enabled = usable and "stopped" in statuses.values()
+            stop_all_button.enabled = usable and any(status in ("running", "starting", "unknown")
+                                                     and hub.state[key] != "outside"
+                                                     for key, status in statuses.items())
 
             for key, (badge, spinner, detail, (address, address_plain, scope), start_button, stop_button,
                       (error, error_summary, error_more, error_details)) in rows.items():

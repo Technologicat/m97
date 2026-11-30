@@ -77,6 +77,7 @@ class Hub:
         self._down_since = {key: None for key in self.services}
         self._crash = {key: "" for key in self.services}          # a crash seen live, not yet remembered
         self._autostart_pending = set()   # keys waiting for the network, to be started; count as starting
+        self._sequence_task = None        # the autostart, start-all or stop-all under way, if any
 
         # How the machine's time is spent, per day; beside the state file unless told otherwise.
         self._usage_path = pathlib.Path(usage_path or pathlib.Path(self._state_path).with_name("usage.json"))
@@ -116,7 +117,7 @@ class Hub:
             self._tasks.append(asyncio.create_task(self._autostart()))
 
     async def stop(self):
-        tasks = self._tasks + ([self._log_task] if self._log_task else [])
+        tasks = self._tasks + [task for task in (self._log_task, self._sequence_task) if task]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -338,29 +339,95 @@ class Hub:
             await asyncio.sleep(poll)
         else:
             logger.warning(f"no network after {network_timeout:.0f} s; starting anyway")
-        # A service whose `after` names another being started waits until that start has finished: Open WebUI
-        # is a front end to gufo, and raven-mcp a front end to Raven-server.
-        started = {}
+        logger.info(f"autostart: {', '.join(targets)}, which were running when m97 last ran")
+        await self._run_sequence(self._start_in_order(targets, note="autostart"))
 
-        async def bring_up(key):
-            before = [other for other in self.services[key].after if other in started]
-            if before:
-                self.note[key] = f"autostart: waiting for {', '.join(self.services[k].title for k in before)}"
-                await asyncio.gather(*(started[k] for k in before), return_exceptions=True)
+    # ----------------------------------------------------------------------------
+    # All services at once
+
+    def start_all(self):
+        """Start every stopped service in the background, each after the services in its `after`; returns the task.
+
+        A start-all or stop-all under way is cancelled first, leaving the starts and stops it already began to run on.
+        """
+        keys = [key for key in self.services if self.status(key) == "stopped"]
+        return asyncio.create_task(self._run_sequence(self._start_in_order(keys, note="start all")))
+
+    def stop_all(self):
+        """Stop every service not stopped in the background, each after the services whose `after` names it;
+        returns the task. Services started outside m97 are left alone. A start-all or stop-all under way is
+        cancelled first, and each start it began is cancelled by that service's stop."""
+        keys = [key for key in self.services if self.status(key) != "stopped" and self.state[key] != "outside"]
+        return asyncio.create_task(self._run_sequence(self._stop_in_order(keys)))
+
+    async def _run_sequence(self, coro):
+        # One sequence at a time: a stop-all pressed while a start-all waits for gufo must keep Open WebUI from
+        # starting after it.
+        await _cancel(self._sequence_task)
+        self._sequence_task = asyncio.current_task()
+        try:
+            await coro
+        finally:
+            if self._sequence_task is asyncio.current_task():
+                self._sequence_task = None
+
+    async def _start_in_order(self, keys, *, note):
+        """Start `keys` at once, except that each waits until the services in its `after` that are also being
+        started have finished starting: Open WebUI is a front end to gufo, and raven-mcp to Raven-server.
+
+        `note` is shown beside each service's status meanwhile.
+        """
+        async def start(key):
+            # Checked afresh rather than from `status`: at boot, autostart runs before the first look at podman.
             if await services.state(self.services[key]) in ("running", "outside"):
-                self._autostart_pending.discard(key)
-                self.note[key] = ""
-                return
-            logger.info(f"{key}: was running when m97 last ran; starting it")
-            self.note[key] = "autostart"
-            task = self.start_service(key)
-            self._autostart_pending.discard(key)
-            if task is not None:
-                await asyncio.gather(task, return_exceptions=True)
+                return None
+            self.note[key] = note
+            return self.start_service(key)
+        await self._in_order(keys, start, depends_on=lambda key: self.services[key].after,
+                             waiting=lambda titles: f"{note}: waiting for {titles}")
 
-        for key in targets:
-            started[key] = asyncio.create_task(bring_up(key))
-        await asyncio.gather(*started.values(), return_exceptions=True)
+    async def _stop_in_order(self, keys):
+        """Stop `keys` at once, except that each waits until the services naming it in their `after` have stopped."""
+        async def stop(key):
+            self.note[key] = ""
+            return self.stop_service(key)
+        await self._in_order(keys, stop, depends_on=lambda key: [k for k in keys if key in self.services[k].after],
+                             waiting=lambda titles: f"stop all: waiting for {titles} to stop")
+
+    async def _in_order(self, keys, act, *, depends_on, waiting):
+        """Run `await act(key)` for each of `keys` concurrently, each first waiting for those of `depends_on(key)`
+        that are among `keys`. `act` returns the action's task, or `None` if it did nothing; `waiting(titles)`
+        is the note shown beside a service while it waits.
+
+        Cancelling this cancels the waits, but not the actions already begun; a stop cancels those if need be.
+        """
+        tasks = {}
+
+        async def one(key):
+            try:
+                before = [other for other in depends_on(key) if other in tasks]
+                if before:
+                    self.note[key] = waiting(", ".join(self.services[k].title for k in before))
+                    await asyncio.gather(*(tasks[k] for k in before), return_exceptions=True)
+                maybe_task = await act(key)
+            except asyncio.CancelledError:
+                self.note[key] = ""   # no action begun, so nothing else will clear it
+                raise
+            finally:
+                self._autostart_pending.discard(key)
+            if maybe_task is None:
+                self.note[key] = ""
+            else:   # the action clears its note when done
+                await asyncio.gather(asyncio.shield(maybe_task), return_exceptions=True)
+
+        # Every task exists before any of them runs, so each sees all the ones it may have to wait for.
+        for key in keys:
+            tasks[key] = asyncio.create_task(one(key))
+        try:
+            await asyncio.gather(*tasks.values(), return_exceptions=True)
+        finally:
+            for task in tasks.values():
+                task.cancel()
 
     def _follow_gufo_log(self, running):
         if running and (self._log_task is None or self._log_task.done()):

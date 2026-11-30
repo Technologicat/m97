@@ -151,6 +151,9 @@ switches between dark and light. From the top:
   its status (running, starting, stopping, stopped), its address, and whether it listens on all interfaces
   or on this machine only.
   - **Start** and **Stop**. Stop also cancels a start still in progress.
+  - **Start all** and **Stop all**, at the top of the card. Start all starts each stopped service after the
+    ones it needs: Open WebUI once gufo is up, raven-mcp once Raven-server is. Stop all stops them the other
+    way round, and leaves alone a service started outside m97. Each cancels the other while it waits.
   - A Raven service run by hand, outside m97, shows as running, with the note "started outside m97". m97
     does not stop it: Stop says to stop it where it was started.
   - When a service fails to start, or stops by itself, the reason is shown under it, with its last log
@@ -396,6 +399,15 @@ command = "~/Documents/koodit/raven/.venv/bin/raven-mcp"
 ```
 
 Then restart m97, and each gets a row on the page and its `m97 raven-server` or `m97 raven-mcp` command.
+
+If Raven-server is there only for raven-mcp's web tools, start it on Raven's web-only configuration, which
+loads none of its AI models:
+
+```toml
+[raven-server]
+command = "~/Documents/koodit/raven/.venv/bin/raven-server"
+extra_args = ["--config", "raven.server.config_web_only"]
+```
 
 - **They are host processes, not containers.** m97 runs each as a transient systemd user unit,
   `m97-raven-server` and `m97-raven-mcp`, so they keep running across a restart of m97, like the
