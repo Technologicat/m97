@@ -346,8 +346,8 @@ class Hub:
     # All services at once
     #
     # Greenspun's tenth rule (https://en.wikipedia.org/wiki/Greenspun%27s_tenth_rule), extended: any sufficiently
-    # complicated control panel contains an ad hoc, informally-specified, bug-ridden, slow implementation of half
-    # of `init`. This is ours.
+    # complicated control panel contains an ad hoc, informally-specified, slow implementation of half of `init`.
+    # This is ours.
 
     def start_all(self):
         """Start every stopped service in the background, each after the services in its `after`; returns the task.
