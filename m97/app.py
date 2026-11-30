@@ -28,8 +28,64 @@ CONTEXT_PREFILL = "#7c6cf0"
 CONTEXT_FREE = "rgba(124,108,240,.3)"
 
 
+# The memory bar's parts, (light, dark) per part key: the services in gufo's purple and two categorical hues,
+# raven-mcp in Raven-server's hue hatched, the rest in greys, the page cache hatched too since most of it is
+# given back when programs need it, and free memory in the empty track's grey. The bar sorts its parts by size,
+# so any two may touch: the three hues pass the colourblind-separation and lightness checks for every pair, in
+# both modes, and no fourth hue does (checked 2026-11-30). In light mode the orange and the aqua are under 3:1
+# against the card, so the legend gives every part's name and size in text.
+MEMORY_COLORS = {"gufo": ("#7c6cf0", "#7c6cf0"),
+                 "openwebui": ("#f47230", "#e76624"),
+                 "raven-server": ("#00b894", "#00a888"),
+                 "other": ("#9e9e9e", "#b0b0b0"),
+                 "kernel": ("#616161", "#808080")}
+MEMORY_HATCHED = {"raven-mcp": (("#00b894", "rgba(0,184,148,.3)"), ("#00a888", "rgba(0,168,136,.3)")),
+                  "cache": (("#9e9e9e", "rgba(128,128,128,.25)"), ("#b0b0b0", "rgba(128,128,128,.25)"))}
+_HATCH = "repeating-linear-gradient(135deg, {0} 0 2px, transparent 2px 5px), {1}"
+MEMORY_CSS = "\n".join(
+    [f".m97-mem-{key} {{ background: {light}; }} .body--dark .m97-mem-{key} {{ background: {dark}; }}"
+     for key, (light, dark) in MEMORY_COLORS.items()] +
+    [f".m97-mem-{key} {{ background: {_HATCH.format(*light)}; }} "
+     f".body--dark .m97-mem-{key} {{ background: {_HATCH.format(*dark)}; }}"
+     for key, (light, dark) in MEMORY_HATCHED.items()] +
+    [".m97-mem-free { background: rgba(128,128,128,.2); }"])
+MEMORY_MARGIN = 0.2   # GiB a part must lead the one before it by to take its place in the bar
+
+
+def _keep_order(previous, sizes, *, margin=MEMORY_MARGIN):
+    """The keys of `sizes`, largest first, changed from the order `previous` only where a part has grown past
+    the one before it by more than `margin`, so that two parts of about the same size do not trade places at
+    each refresh. Keys new since `previous` start at the end."""
+    order = [key for key in previous if key in sizes] + [key for key in sizes if key not in previous]
+    # A bubble sort that swaps only on a lead of more than `margin`. Each swap removes one such inversion and
+    # adds none, so it ends.
+    swapped = True
+    while swapped:
+        swapped = False
+        for i in range(len(order) - 1):
+            if sizes[order[i + 1]] > sizes[order[i]] + margin:
+                order[i], order[i + 1] = order[i + 1], order[i]
+                swapped = True
+    return order
+
+
 def _fmt(value, spec, unit=""):
     return "–" if value is None else f"{value:{spec}}{unit}"
+
+
+def _memory_text(part):
+    """A memory part as a sentence, for its tooltip and the bar's accessible name."""
+    text = f"{part['title']}: {part['gib']:.1f} GiB"
+    if part["key"] == "kernel":
+        return text + ", the kernel's own memory"
+    if part["key"] == "cache":
+        return text + " of files read recently; mostly given back when programs need it"
+    if "gpu_gib" not in part:
+        return text
+    text += f", {part['gpu_gib']:.1f} of it GTT (mapped by the GPU)" if part["gpu_gib"] >= 0.05 else ""
+    if part.get("cache_gib", 0) >= 0.05:
+        text += f"; and {part['cache_gib']:.1f} GiB of page cache"
+    return text
 
 
 def _spark(name, color, *, max_value=None):
@@ -127,6 +183,7 @@ def build(hub):
         # white. Its variable reaches the Stop buttons and the error text alike. `!important` because Quasar
         # sets the variable as an inline style on <body>, which an ordinary rule cannot override.
         ui.add_css(".body--dark { --q-negative: #f87171 !important; }")
+        ui.add_css(MEMORY_CSS)
 
         # The viewer's choice of dark or light is kept in their browser, which may refuse storage (a private
         # window, blocked site data); then the page simply opens dark.
@@ -230,7 +287,21 @@ def build(hub):
                 with ui.card().props("flat bordered"):
                     ui.label("Memory").classes("text-base font-medium")
                     ram_label = ui.label().classes("text-sm")
-                    ram_bar = ui.linear_progress(show_value=False).props("rounded size=10px")
+                    # A slot per possible part, in the bar and in the legend, each refresh giving it the part
+                    # that falls there: its colour, its width in proportion to its size, its text. Slots left
+                    # over are hidden.
+                    memory_slots, memory_legend = [], []
+                    memory_order = []   # the program parts' order on this page, for `_keep_order`
+                    with ui.element("div").classes("w-full flex gap-[2px] h-[10px] rounded-full overflow-hidden"
+                                                   ) as memory_bar:
+                        for _ in range(len(hub.services) + 4):
+                            with ui.element("div").classes("h-full min-w-0") as block:
+                                memory_slots.append((block, ui.tooltip()))
+                    with ui.row().classes("w-full gap-x-3 gap-y-0 mt-1"):
+                        for _ in memory_slots:
+                            with ui.row().classes("items-center gap-1 no-wrap") as item:
+                                swatch = ui.element("div").classes("w-[10px] h-[10px] rounded-sm")
+                                memory_legend.append((item, swatch, ui.label().classes("text-xs")))
                     gtt_label = ui.label().classes("text-sm mt-2")
                     gtt_bar = ui.linear_progress(show_value=False, color="secondary").props("rounded size=10px")
 
@@ -428,8 +499,25 @@ def build(hub):
             gpu_load_label.text = _fmt(s.get("gpu_busy_pct"), ".0f", " %")
             gpu_label.text = f"clock {_fmt(s.get('gpu_mhz'), '.0f', ' MHz')}"
             ram_used, ram_total = s.get("ram_used_gib"), s.get("ram_total_gib")
-            ram_label.text = f"RAM {_fmt(ram_used, '.1f')} of {_fmt(ram_total, '.0f', ' GiB')}"
-            ram_bar.value = ram_used / ram_total if ram_used is not None and ram_total else 0
+            ram_label.text = (f"RAM {_fmt(ram_used, '.1f')} of {_fmt(ram_total, '.0f', ' GiB')} · "
+                              f"{_fmt(s.get('ram_available_gib'), '.1f', ' GiB')} available")
+            # Under 0.05 GiB a part would be little more than its gap, and the legend would say 0.0.
+            parts = {part["key"]: part for part in report.memory_parts(
+                s, hub.memory, {key: service.title for key, service in hub.services.items()})
+                if part["gib"] >= 0.05}
+            programs = {key: part["gib"] for key, part in parts.items() if key not in ("kernel", "cache", "free")}
+            memory_order[:] = _keep_order(memory_order, programs)
+            shown = [parts[key] for key in [*memory_order, "kernel", "cache", "free"] if key in parts]
+            for i, ((block, tip), (item, swatch, label)) in enumerate(zip(memory_slots, memory_legend)):
+                block.visible = item.visible = i < len(shown)
+                if i < len(shown):
+                    part = shown[i]
+                    block.classes(replace=f"m97-mem-{part['key']} h-full min-w-0")
+                    block.style(f"flex: {part['gib']:.3f} 1 0")
+                    swatch.classes(replace=f"m97-mem-{part['key']} w-[10px] h-[10px] rounded-sm")
+                    tip.text = _memory_text(part)
+                    label.text = f"{part['title']} {part['gib']:.1f}"
+            memory_bar.props(f'role="img" aria-label="{". ".join(_memory_text(p) for p in shown)}"')
             gtt_used, gtt_total = s.get("gtt_used_gib"), s.get("gtt_total_gib")
             gtt_label.text = f"GTT (mapped by the GPU) {_fmt(gtt_used, '.1f')} of {_fmt(gtt_total, '.0f', ' GiB')}"
             gtt_bar.value = gtt_used / gtt_total if gtt_used is not None and gtt_total else 0

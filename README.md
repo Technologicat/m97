@@ -175,8 +175,14 @@ switches between dark and light. From the top:
 - **CPU**: the load, with its graph, and a bar per thread, grouped by physical core: a column per core, its
   threads one above the other, 16 columns to a row; the busiest thread, and the load average.
 - **GPU**: the load, with its graph, and the clock.
-- **Memory**: RAM, and GTT, the part of the system memory the GPU has mapped, which is where gufo keeps the
-  model.
+- **Memory**: how full the RAM is, and what holds it.
+  - The bar splits the RAM into parts: each service, other programs, largest first, then the kernel, the page
+    cache, and the free rest. Hover over a part for its size and what it is; the legend names them all.
+  - A service's part is all it holds: its RAM, and its GTT, the part of the system memory the GPU has mapped,
+    which is where gufo keeps the model. The services are read every ten seconds.
+  - The page cache is hatched: it is files read recently, and most of it is given back when programs need it.
+    `available` counts it as free, which is why it is larger than the free part.
+  - Below, the GTT in use against the most the GPU may map.
 - **Recent requests**: the finished chat requests, newest first: tokens in and out, the speeds, the time to
   the first token, the duration, and why it finished.
 - **Usage**: the last 14 days, as in [how the time is spent](#how-the-time-is-spent).
@@ -249,6 +255,9 @@ m97 report --json [--history]                # the JSON, unformatted
   `prefill_eta_s`). `null` or empty while gufo is not ready.
 - **`host`**: the sensors, with units in the key names (`ppt_w`, `cpu_temp_c`, `gpu_busy_pct`, `ram_used_gib`
   …), per-thread CPU load in `cpu_thread_pct`, and `cpu_cores`, the threads grouped by physical core.
+- **`memory`**: `total_gib`, `available_gib`, and `parts`, the bar's parts in its order, each with `key`,
+  `title` and `gib`; a service's part and `other` also have `gpu_gib` (its GTT) and `ram_gib`, and a
+  service's `cache_gib`, its share of the page cache, which the `cache` part already counts.
 - **`requests`**: the recent finished requests, newest first, with `output_tps` (the speed delivered,
   wall-clock from the first token) beside gufo's own `decode_tps`.
 - **`usage`**: `today` and `last_7_days`, in hours per category (`serving_h`, `idle_h`, `loading_h`,
@@ -291,6 +300,17 @@ request:
     "cpu_busy_pct": 7, "cpu_thread_pct": {"0": 4, "1": 2, "2": 7}, "load1": 1.84,
     "ram_used_gib": 114.4, "ram_total_gib": 123, "gtt_used_gib": 105.9, "gtt_total_gib": 116,
     "cpu_cores": [[0, 16], [1, 17]]
+  },
+  "memory": {
+    "total_gib": 123, "available_gib": 10.4,
+    "parts": [
+      {"key": "gufo", "title": "gufo", "gib": 107.0, "gpu_gib": 99.8, "ram_gib": 7.2, "cache_gib": 0.6},
+      {"key": "other", "title": "Other programs", "gib": 1.0, "gpu_gib": 0.1, "ram_gib": 0.9},
+      {"key": "openwebui", "title": "Open WebUI", "gib": 0.6, "gpu_gib": 0.0, "ram_gib": 0.6, "cache_gib": 0.3},
+      {"key": "kernel", "title": "Kernel", "gib": 3.0},
+      {"key": "cache", "title": "Page cache", "gib": 4.4},
+      {"key": "free", "title": "Free", "gib": 6.9}
+    ]
   },
   "requests": [
     {"time": "2026-11-20T13:04:09Z", "prompt_tokens": 17323, "generated_tokens": 2157,

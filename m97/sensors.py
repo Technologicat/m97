@@ -1,14 +1,17 @@
-"""Host sensors on an AMD APU: power, temperatures, GPU load and clock, CPU load, RAM and GTT.
+"""Host sensors on an AMD APU: power, temperatures, GPU load and clock, CPU load, RAM and GTT, and what a
+cgroup's processes hold of the last two.
 
 Reads sysfs and procfs only, so it needs no root. The hwmon sensors are found by driver name, since hwmon
 indices are not stable across boots. A sensor that is missing, or that fails to read, comes back as `None`,
 so the page shows a blank rather than the sampler failing.
 """
 
+import os
 import pathlib
 
 __all__ = ["find_hwmon",
            "parse_proc_stat", "parse_meminfo",
+           "parse_flat_keyed", "parse_drm_fdinfo", "cgroup_memory",
            "cpu_cores",
            "make_sampler"]
 
@@ -81,6 +84,81 @@ def parse_meminfo(text):
     return info
 
 
+def parse_flat_keyed(text):
+    """Return `{key: int}` for the `key value` lines of a cgroup file such as `memory.stat`."""
+    values = {}
+    for line in text.splitlines():
+        key, _, value = line.partition(" ")
+        try:
+            values[key] = int(value)
+        except ValueError:
+            continue
+    return values
+
+
+_SIZE_UNITS = {"": 1, "KiB": 2**10, "MiB": 2**20, "GiB": 2**30}
+
+
+def parse_drm_fdinfo(text):
+    """The GTT a DRM client holds, from a `/proc/<pid>/fdinfo/<fd>` entry: `((device, client id), bytes)`, or
+    `None` for a file that is not a DRM client or gives no GTT figure.
+
+    Several file descriptors, in one process or several, may share one client, hence the key.
+    """
+    fields = {}
+    for line in text.splitlines():
+        key, _, value = line.partition(":")
+        fields[key.strip()] = value.strip()
+    client = fields.get("drm-client-id")
+    # `drm-resident-gtt` is the current name; older kernels give only `drm-memory-gtt`.
+    size = fields.get("drm-resident-gtt", fields.get("drm-memory-gtt"))
+    if client is None or size is None:
+        return None
+    number, _, unit = size.partition(" ")
+    try:
+        return (fields.get("drm-pdev", ""), client), int(number) * _SIZE_UNITS[unit]
+    except (ValueError, KeyError):
+        return None
+
+
+def cgroup_memory(cgroup, *, root="/"):
+    """What the processes of a cgroup hold, in bytes: `{"ram": ..., "cache": ..., "gtt": ...}`, or `None` if the
+    cgroup is gone.
+
+    `cgroup` is the path as `/proc/<pid>/cgroup` and systemd's `ControlGroup` give it. `ram` is the anonymous
+    memory charged to the cgroup, `cache` the page cache. GTT is not charged to cgroups, so it is summed over
+    the DRM clients of the processes in the cgroup and below it, each client once.
+    """
+    directory = pathlib.Path(root, "sys/fs/cgroup", cgroup.lstrip("/"))
+    try:
+        stat = parse_flat_keyed((directory / "memory.stat").read_text())
+    except OSError:
+        return None
+    clients = {}
+    for procs in directory.rglob("cgroup.procs"):
+        try:
+            pids = procs.read_text().split()
+        except OSError:
+            continue
+        for pid in pids:
+            fds = pathlib.Path(root, "proc", pid, "fd")
+            try:
+                names = os.listdir(fds)
+            except OSError:   # the process has exited
+                continue
+            for name in names:
+                try:
+                    # A browser holds hundreds of descriptors; only the GPU's are worth opening.
+                    if not os.readlink(fds / name).startswith("/dev/dri/"):
+                        continue
+                    maybe_client = parse_drm_fdinfo(pathlib.Path(root, "proc", pid, "fdinfo", name).read_text())
+                except OSError:
+                    continue
+                if maybe_client is not None:
+                    clients[maybe_client[0]] = maybe_client[1]
+    return {"ram": stat.get("anon", 0), "cache": stat.get("file", 0), "gtt": sum(clients.values())}
+
+
 def cpu_cores(*, root="/"):
     """The hardware threads grouped by physical core: a list of cores, each a sorted list of CPU numbers.
 
@@ -99,8 +177,10 @@ def make_sampler(*, root="/"):
     """Locate the sensors once, and return a function that takes one sample as a dict.
 
     The keys: `ppt_w` (socket power), `cpu_temp_c` (Tctl), `gpu_temp_c` (edge), `gpu_busy_pct`, `gpu_mhz`,
-    `cpu_busy_pct`, `cpu_thread_pct`, `load1`, `ram_used_gib`, `ram_total_gib`, `gtt_used_gib`,
-    `gtt_total_gib`. Any of them may be `None`. `cpu_busy_pct` is the share of CPU time spent busy since the
+    `cpu_busy_pct`, `cpu_thread_pct`, `load1`, `ram_used_gib` (total less available), `ram_total_gib`,
+    `ram_available_gib`, the RAM by kind (`ram_free_gib`, `ram_programs_gib`, `ram_cache_gib` for the page
+    cache, `ram_kernel_gib` for the rest), `gtt_used_gib`, `gtt_total_gib`; GTT is RAM too, the part of it
+    the GPU has mapped, and the five kinds sum to the total. Any of them may be `None`. `cpu_busy_pct` is the share of CPU time spent busy since the
     previous sample, so the first sample has `None` there; `cpu_thread_pct` is the same per hardware thread,
     a dict from CPU number to percentage, `None` for a thread that has no figure.
 
@@ -144,6 +224,15 @@ def make_sampler(*, root="/"):
             meminfo = {}
         ram_total = meminfo.get("MemTotal")
         ram_available = meminfo.get("MemAvailable")
+        gtt_used = _read_int(at(device, "mem_info_gtt_used"))
+        free, programs = meminfo.get("MemFree"), meminfo.get("AnonPages")
+        cache = (meminfo["Cached"] + meminfo.get("Buffers", 0)) if "Cached" in meminfo else None
+        # GTT pages are the driver's own, in none of meminfo's categories, so the kernel's share is what remains
+        # once those and GTT are taken from the total. Checked on the AI server 2026-11-30: GTT, programs, page
+        # cache, slab and free summed to within 0.5 GiB of the total.
+        parts = (ram_total, free, programs, cache, gtt_used)
+        kernel = (max(0, ram_total - free - programs - cache - gtt_used)
+                  if all(part is not None for part in parts) else None)
         return {
             "ppt_w": _scale(_read_int(at(amdgpu, "power1_input")), 1e6),        # µW
             "cpu_temp_c": _scale(_read_int(at(k10temp, "temp1_input")), 1e3),   # m°C
@@ -156,7 +245,12 @@ def make_sampler(*, root="/"):
             "ram_used_gib": (_scale(ram_total - ram_available, 2**30)
                              if ram_total is not None and ram_available is not None else None),
             "ram_total_gib": _scale(ram_total, 2**30),
-            "gtt_used_gib": _scale(_read_int(at(device, "mem_info_gtt_used")), 2**30),
+            "ram_available_gib": _scale(ram_available, 2**30),
+            "ram_free_gib": _scale(free, 2**30),
+            "ram_programs_gib": _scale(programs, 2**30),
+            "ram_cache_gib": _scale(cache, 2**30),
+            "ram_kernel_gib": _scale(kernel, 2**30),
+            "gtt_used_gib": _scale(gtt_used, 2**30),
             "gtt_total_gib": _scale(_read_int(at(device, "mem_info_gtt_total")), 2**30),
         }
 

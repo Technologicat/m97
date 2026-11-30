@@ -35,6 +35,7 @@ def make_hub(*, ready=True):
                 "fill": None}],
         metrics={"llamacpp:requests_deferred": 0.0},
         gen_tps=51.0,
+        memory={},
         latest={"ppt_w": 104.1, "cpu_temp_c": None, "gpu_busy_pct": 99, "cpu_thread_pct": {0: 3.0, 16: 74.0},
                 "ram_used_gib": 113.3, "ram_total_gib": 123.5},
         cpu_cores=[[0, 16]],
@@ -162,3 +163,55 @@ def test_numbers_have_the_page_decimals():
     assert payload["host"]["ram_total_gib"] == 123 and isinstance(payload["host"]["ram_total_gib"], int)
     assert payload["host"]["some_new_sensor"] == 1.23456, "a key the table does not know passes through"
     assert payload["sessions"][0]["fill"] == 0.001
+
+
+# --------------------------------------------------------------------------------
+# Memory in parts
+
+HOST = {"ram_total_gib": 123.0, "ram_available_gib": 11.0, "gtt_used_gib": 100.0, "ram_programs_gib": 10.0,
+        "ram_kernel_gib": 3.0, "ram_cache_gib": 6.0, "ram_free_gib": 4.0}
+
+
+def test_memory_parts_take_the_services_out_of_the_whole():
+    held = {"gufo": {"gtt": 99 * 2**30, "ram": 7 * 2**30, "cache": 2**29}}
+    parts = report.memory_parts(HOST, held, {"gufo": "gufo", "openwebui": "Open WebUI"})
+    assert [p["key"] for p in parts] == ["gufo", "other", "kernel", "cache", "free"], \
+        "a service holding nothing it was asked about has no part"
+    gufo, other = parts[0], parts[1]
+    assert (gufo["gib"], gufo["gpu_gib"], gufo["ram_gib"], gufo["cache_gib"]) == (106.0, 99.0, 7.0, 0.5)
+    assert (other["gpu_gib"], other["ram_gib"]) == (1.0, 3.0)
+    assert sum(p["gib"] for p in parts) == HOST["ram_total_gib"]
+
+
+def test_memory_parts_clamp_a_rest_that_comes_out_negative():
+    # A service read up to ten seconds before the host can hold more than the host now reports in all.
+    held = {"gufo": {"gtt": 101 * 2**30, "ram": 11 * 2**30, "cache": 0}}
+    other = report.memory_parts(HOST, held, {"gufo": "gufo"})[1]
+    assert (other["gpu_gib"], other["ram_gib"], other["gib"]) == (0.0, 0.0, 0.0)
+
+
+def test_memory_parts_need_every_host_figure():
+    assert report.memory_parts(dict(HOST, ram_cache_gib=None), {}, {}) == []
+
+
+def test_memory_in_the_snapshot_and_the_report():
+    hub = make_hub()
+    hub.latest.update(HOST)
+    hub.memory = {"gufo": {"gtt": 99 * 2**30, "ram": 7 * 2**30, "cache": 0},
+                  "openwebui": {"gtt": 0, "ram": int(0.62 * 2**30), "cache": 0}}
+    payload = report.snapshot(hub)
+    assert payload["memory"]["total_gib"] == 123 and payload["memory"]["available_gib"] == 11.0
+    assert [p["key"] for p in payload["memory"]["parts"]] == ["gufo", "other", "openwebui", "kernel", "cache", "free"], \
+        "the programs largest first, the rest after them"
+    assert payload["memory"]["parts"][2] == {"key": "openwebui", "title": "Open WebUI", "gib": 0.6, "gpu_gib": 0.0,
+                                             "ram_gib": 0.6, "cache_gib": 0.0}
+    text = report.format_report(payload)
+    memory_line = next(line for line in text.splitlines() if line.startswith("memory"))
+    assert memory_line.endswith("   11.0 GiB available")
+    assert "gufo 106.0 · Other programs 3.4 · Open WebUI 0.6 · Kernel 3.0 · Page cache 6.0 · Free 4.0" in text
+
+
+def test_report_of_an_older_m97_without_memory_parts():
+    payload = report.snapshot(make_hub())
+    del payload["memory"]
+    assert "available" not in report.format_report(payload)

@@ -26,7 +26,7 @@ __all__ = ["Service", "gufo_service", "openwebui_service",
            "gufo_run_args", "openwebui_run_args", "read_only_mounts",
            "unit_command", "raven_server_service", "raven_mcp_service",
            "configured_services",
-           "run", "container_state", "unit_info", "unit_status", "state", "state_note", "log_tail", "log_hint",
+           "run", "container_state", "container_cgroup", "unit_info", "unit_status", "state", "state_note", "log_tail", "log_hint",
            "answers", "is_ready", "start", "stop",
            "follow_events", "EVENT_STATES",
            "derive_status",
@@ -237,16 +237,24 @@ async def container_state(name, *, run=run):
     return (out.strip() or None) if code == 0 else None
 
 
-async def unit_info(unit, *, run=run):
-    """The unit's `ActiveState`, `Result` and `ExecMainStatus`, as a dict of strings.
+async def container_cgroup(name, *, run=run):
+    """The cgroup of the container's processes, as a path under the cgroup root; `None` if it has none, or
+    there is no such container."""
+    code, out, _ = await run("podman", "container", "inspect", "--format", "{{.State.CgroupPath}}", name)
+    return (out.strip() or None) if code == 0 else None
 
-    A unit systemd does not know reads as `inactive`, like one that has stopped.
+
+async def unit_info(unit, *, run=run):
+    """The unit's `ActiveState`, `Result`, `ExecMainStatus` and `ControlGroup`, as a dict of strings.
+
+    A unit systemd does not know reads as `inactive`, like one that has stopped. `ControlGroup` is empty for a
+    unit with no processes.
     """
     code, out, _ = await run("systemctl", "--user", "show", f"{unit}.service",
-                             "--property=ActiveState,Result,ExecMainStatus")
+                             "--property=ActiveState,Result,ExecMainStatus,ControlGroup")
     info = dict(line.partition("=")[::2] for line in out.splitlines() if "=" in line) if code == 0 else {}
     return {"ActiveState": info.get("ActiveState") or "inactive", "Result": info.get("Result", ""),
-            "ExecMainStatus": info.get("ExecMainStatus", "")}
+            "ExecMainStatus": info.get("ExecMainStatus", ""), "ControlGroup": info.get("ControlGroup", "")}
 
 
 def unit_status(active_state, *, listening):

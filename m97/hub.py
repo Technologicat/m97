@@ -23,6 +23,10 @@ __all__ = ["Hub"]
 
 logger = logging.getLogger(__name__)
 
+# Seconds between reads of what each service holds. Memory moves slowly, and the GTT figure means a look at
+# every file descriptor of every process in the service.
+MEMORY_EVERY = 10.0
+
 
 def _fetch(url, *, timeout=1.0):
     """GET `url`, returning the body as text, or `None` if it does not answer with 200."""
@@ -62,6 +66,9 @@ class Hub:
         self.ready = {key: False for key in self.services}
         self.ready_known = {key: False for key in self.services}   # `ready` checked since the container started
         self.scope = {key: None for key in self.services}       # "all", "local" or None: where it listens
+        self.cgroup = {key: None for key in self.services}      # the cgroup of its processes, while it runs
+        self.memory = {}       # key -> `sensors.cgroup_memory` of a running service, refreshed every MEMORY_EVERY
+        self._memory_t = None  # monotonic time of the last refresh
         self.action = {key: None for key in self.services}      # "start" / "stop" while m97 runs one
         self.error = {key: "" for key in self.services}         # why the last start or stop failed
         self._action_tasks = {}                                  # key -> the asyncio task of its action
@@ -242,10 +249,19 @@ class Hub:
         self.state[key] = state
         if state != "running":
             self.ready[key] = self.ready_known[key] = False
+            self.cgroup[key] = None
+        elif self.cgroup[key] is None:
+            asyncio.create_task(self._find_cgroup(key))
         if key == "gufo":
             self._follow_gufo_log(state == "running")
         if event is not None and event.get("Status") == "died" and self.action[key] is None:
             asyncio.create_task(self._check_crash(key, event.get("ContainerExitCode")))
+
+    async def _find_cgroup(self, key):
+        # Asked once per start rather than at each memory refresh: the page must not start processes on a timer.
+        maybe_cgroup = await services.container_cgroup(self.services[key].container)
+        if self.state[key] == "running":
+            self.cgroup[key] = maybe_cgroup
 
     async def _check_crash(self, key, maybe_exit_code, *, settle=10.0):
         """Report a container that died by itself, as opposed to being stopped.
@@ -273,6 +289,7 @@ class Hub:
             await asyncio.sleep(settle)
             info = await services.unit_info(service.unit)
         was, self._unit_active[key] = self._unit_active[key], info["ActiveState"]
+        self.cgroup[key] = info["ControlGroup"] or None
         self.state[key] = services.unit_status(info["ActiveState"], listening=bool(self._listening[key]))
         # `was` is `None` at the first look, and a unit that failed while m97 was not running is not news.
         if info["ActiveState"] == "failed" and was not in (None, "failed") and self.action[key] is None:
@@ -525,12 +542,22 @@ class Hub:
         if self.state["gufo"] != "running" or not self.ready["gufo"]:
             self.slots, self.metrics, self.gen_tps, self._previous_tokens = [], {}, None, None
             self._previous_slots = {}
+        if self._memory_t is None or now - self._memory_t >= MEMORY_EVERY:
+            self._memory_t = now
+            self.memory = await asyncio.to_thread(self._read_memory)
         self._remember(now)
         self._count_usage(now)
         self.history.append((now, {"ppt_w": self.latest.get("ppt_w"),
                                    "gpu_busy_pct": self.latest.get("gpu_busy_pct"),
                                    "cpu_busy_pct": self.latest.get("cpu_busy_pct"),
                                    "gen_tps": self.gen_tps}))
+
+    def _read_memory(self):
+        memory = {}
+        for key, maybe_cgroup in list(self.cgroup.items()):
+            if maybe_cgroup is not None and (held := sensors.cgroup_memory(maybe_cgroup)) is not None:
+                memory[key] = held
+        return memory
 
     def _count_usage(self, now, *, save_every=60.0):
         """Add the time since the previous sample to today's tally, and save the tally once a minute."""

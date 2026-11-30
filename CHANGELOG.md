@@ -25,6 +25,10 @@ This project adheres to [semantic versioning](https://semver.org/). Dates are IS
   - Start all starts each stopped service after the ones it needs: Open WebUI once gufo is up, raven-mcp once Raven-server is. Stop all stops them in the reverse order.
   - Stop all leaves alone a service started outside m97. Pressing one while the other is under way cancels the services still waiting.
   - From a shell, `m97 all start` and `m97 all stop`, which wait until every service is done and report each one.
+- **What holds the RAM**, on the Memory card: a bar of its parts, largest first, with a legend and a tooltip on each part.
+  - Each service's part counts its RAM and its GTT together, so it answers whether another model or service would fit. Then other programs, the kernel, the page cache (hatched, since most of it is given back when needed), and the free rest.
+  - The RAM line says how much is available too.
+  - The same parts in `/api/status`, under `memory`, and as a line in `m97 report`.
 - **The prefill under way**, for a long prompt computed afresh, say a long chat resumed after its cache is gone.
   - The Generation card gets a line while it runs: `Prefill: 1,365 tok/s · 4,096 of 40,516 · 27 s left`.
   - On the Model card, the session's bar shows the part still to compute in a darker purple, with the computed part creeping across it.

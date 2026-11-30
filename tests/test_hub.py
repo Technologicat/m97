@@ -136,14 +136,19 @@ def test_a_running_container_is_unknown_until_its_readiness_is_checked(monkeypat
     hub = make_hub(monkeypatch, tmp_path, start=nothing, stop=nothing)
     monkeypatch.setattr(hub_module.services, "answers", lambda url: True)
     monkeypatch.setattr(hub_module.services, "listen_scope", lambda port: "all")
+    monkeypatch.setattr(hub_module.services, "container_cgroup", nothing)
     hub._sample = lambda: {}
-    hub._on_container("open-webui", "running", None)
-    assert hub.status("openwebui") == "unknown"
-    asyncio.run(hub._tick())
-    assert hub.status("openwebui") == "running"
-    hub._on_container("open-webui", "exited", None)
-    hub._on_container("open-webui", "running", None)
-    assert hub.status("openwebui") == "unknown", "a restarted container is checked afresh"
+
+    async def scenario():
+        hub._on_container("open-webui", "running", None)
+        assert hub.status("openwebui") == "unknown"
+        await hub._tick()
+        assert hub.status("openwebui") == "running"
+        hub._on_container("open-webui", "exited", None)
+        hub._on_container("open-webui", "running", None)
+        assert hub.status("openwebui") == "unknown", "a restarted container is checked afresh"
+
+    asyncio.run(scenario())
 
 
 def _gated_actions(events):
@@ -325,7 +330,7 @@ def _unit_hub(monkeypatch, tmp_path, infos):
 
     async def unit_info(unit):
         active, result = next(answers)
-        return {"ActiveState": active, "Result": result, "ExecMainStatus": "3"}
+        return {"ActiveState": active, "Result": result, "ExecMainStatus": "3", "ControlGroup": ""}
 
     async def log_tail(service, lines):
         return "OSError: boom"
@@ -497,3 +502,62 @@ def test_run_all_waits_for_the_sequence_and_reports_every_service(monkeypatch, t
     outcome = asyncio.run(scenario())
     assert events[-1] == "stopped gufo", "run_all returned before the sequence was done"
     assert outcome == {"gufo": ("stopped", ""), "openwebui": ("stopped", "")}
+
+
+# --------------------------------------------------------------------------------
+# What the services hold
+
+def test_a_container_cgroup_is_found_when_it_starts_and_dropped_when_it_stops(monkeypatch, tmp_path):
+    async def nothing(*args, **kwargs):
+        return None
+
+    async def container_cgroup(name):
+        await asyncio.sleep(0.01)
+        return f"/libpod-{name}.scope"
+
+    async def scenario():
+        hub = make_hub(monkeypatch, tmp_path, start=nothing, stop=nothing)
+        monkeypatch.setattr(hub_module.services, "container_cgroup", container_cgroup)
+        hub._on_container("open-webui", "running", None)
+        await asyncio.sleep(0.05)
+        found = hub.cgroup["openwebui"]
+        hub._on_container("open-webui", "exited", None)
+        stopped = hub.cgroup["openwebui"]
+        # An answer that arrives after the container has stopped is not kept.
+        hub._on_container("gufo", "running", None)
+        hub._on_container("gufo", "exited", None)
+        await asyncio.sleep(0.05)
+        return found, stopped, hub.cgroup["gufo"]
+
+    found, stopped, late = asyncio.run(scenario())
+    assert found == "/libpod-open-webui.scope" and stopped is None and late is None
+
+
+def test_a_unit_cgroup_comes_from_systemd(monkeypatch, tmp_path):
+    hub = _unit_hub(monkeypatch, tmp_path, [("active", "success")])
+
+    async def unit_info(unit):
+        return {"ActiveState": "active", "Result": "success", "ExecMainStatus": "0",
+                "ControlGroup": f"/app.slice/{unit}.service"}
+
+    monkeypatch.setattr(hub_module.services, "unit_info", unit_info)
+    hub._listening["raven-mcp"] = True
+    asyncio.run(hub._refresh_unit("raven-mcp"))
+    assert hub.cgroup["raven-mcp"] == "/app.slice/m97-raven-mcp.service"
+
+
+def test_memory_is_read_for_the_services_with_a_cgroup(monkeypatch, tmp_path):
+    async def nothing(*args, **kwargs):
+        return None
+
+    hub = make_hub(monkeypatch, tmp_path, start=nothing, stop=nothing)
+    read = []
+
+    def cgroup_memory(cgroup):
+        read.append(cgroup)
+        return None if cgroup == "/gone" else {"ram": 1, "cache": 2, "gtt": 3}
+
+    monkeypatch.setattr(hub_module.sensors, "cgroup_memory", cgroup_memory)
+    hub.cgroup.update(gufo="/libpod-gufo.scope", openwebui="/gone")
+    assert hub._read_memory() == {"gufo": {"ram": 1, "cache": 2, "gtt": 3}}
+    assert read == ["/libpod-gufo.scope", "/gone"]

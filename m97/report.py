@@ -21,6 +21,8 @@ SCHEMA = 1
 # the one the person beside it sees on the page. Keep these in step with app.py's formats.
 DECIMALS = {"ppt_w": 1, "cpu_temp_c": 0, "gpu_temp_c": 0, "gpu_busy_pct": 0, "gpu_mhz": 0, "cpu_busy_pct": 0,
             "load1": 2, "ram_used_gib": 1, "ram_total_gib": 0, "gtt_used_gib": 1, "gtt_total_gib": 0,
+            "ram_available_gib": 1, "ram_free_gib": 1, "ram_programs_gib": 1, "ram_cache_gib": 1,
+            "ram_kernel_gib": 1, "gib": 1,
             "gen_tps": 1, "tps": 1, "output_tps": 1, "decode_tps": 1, "prefill_tps": 0, "first_token_s": 2,
             "duration_s": 1, "thread_pct": 0, "fill": 3,   # fill: a fraction, so 3 decimals is the page's 0.1 %
             "hours": 1, "wh": 0, "eta_s": 0}
@@ -77,6 +79,39 @@ def usage_report(tally, *, days=14, now=None):
             "days": [{"date": s["date"], **_usage_hours([s])} for s in _usage_summaries(tally, days, now)]}
 
 
+def memory_parts(latest, memory, titles):
+    """The RAM in parts: each service that holds some and other programs, largest first, then the kernel, the
+    page cache, and free memory. The parts sum to the total.
+
+    `latest` is a host sample (`sensors.make_sampler`), `memory` maps a service's key to what it holds
+    (`sensors.cgroup_memory`), and `titles` maps keys to titles, in the page's order. Each part is a dict with
+    `key`, `title` and `gib`; a service and other programs also have `gpu_gib`, their GTT, and `ram_gib`, the
+    rest, and a service `cache_gib`, its share of the page cache. `[]` while a host figure is missing.
+    """
+    kinds = ("gtt_used_gib", "ram_programs_gib", "ram_kernel_gib", "ram_cache_gib", "ram_free_gib")
+    if any(latest.get(kind) is None for kind in kinds):
+        return []
+    parts = []
+    gpu_left, ram_left = latest["gtt_used_gib"], latest["ram_programs_gib"]
+    for key, title in titles.items():
+        if (held := memory.get(key)) is None:
+            continue
+        gpu, ram = held["gtt"] / 2**30, held["ram"] / 2**30
+        gpu_left, ram_left = gpu_left - gpu, ram_left - ram
+        parts.append({"key": key, "title": title, "gib": gpu + ram, "gpu_gib": gpu, "ram_gib": ram,
+                      "cache_gib": held["cache"] / 2**30})
+    # The services' figures are up to `hub.MEMORY_EVERY` older than the host's, so the rest can come out
+    # slightly negative.
+    gpu_left, ram_left = max(0.0, gpu_left), max(0.0, ram_left)
+    parts.append({"key": "other", "title": "Other programs", "gib": gpu_left + ram_left,
+                  "gpu_gib": gpu_left, "ram_gib": ram_left})
+    parts.sort(key=lambda part: -part["gib"])   # stable, so equal parts keep the page's order
+    parts += [{"key": "kernel", "title": "Kernel", "gib": latest["ram_kernel_gib"]},
+              {"key": "cache", "title": "Page cache", "gib": latest["ram_cache_gib"]},
+              {"key": "free", "title": "Free", "gib": latest["ram_free_gib"]}]
+    return parts
+
+
 def snapshot(hub, *, history=False):
     """What the dashboard shows, as a JSON-ready dict; the README's "The data as JSON" lists the keys.
 
@@ -107,6 +142,12 @@ def snapshot(hub, *, history=False):
                                      (hub.latest.get("cpu_thread_pct") or {}).items()},
                      cpu_cores=hub.cpu_cores),
         "requests": [_request(r) for r in reversed(hub.requests)],
+        "memory": {"total_gib": _round(hub.latest.get("ram_total_gib"), "ram_total_gib"),
+                   "available_gib": _round(hub.latest.get("ram_available_gib"), "ram_available_gib"),
+                   "parts": [{name: _round(value, "gib") if name.endswith("gib") else value
+                              for name, value in part.items()}
+                             for part in memory_parts(hub.latest, hub.memory,
+                                                      {k: s.title for k, s in hub.services.items()})]},
     }
     week = _usage_summaries(hub.usage, 7, datetime.datetime.now(datetime.UTC))
     payload["usage"] = {"today": _usage_hours(week[-1:]), "last_7_days": _usage_hours(week)}
@@ -205,6 +246,10 @@ def format_report(payload):
               f"{_fmt(max(threads) if threads else None, '.0f', ' %')}, load {_fmt(h.get('load1'), '.2f')}",
               f"memory      RAM {_fmt(h.get('ram_used_gib'), '.1f')} of {_fmt(h.get('ram_total_gib'), '.0f', ' GiB')}"
               f"   GTT {_fmt(h.get('gtt_used_gib'), '.1f')} of {_fmt(h.get('gtt_total_gib'), '.0f', ' GiB')}"]
+    memory = payload.get("memory") or {}   # an older m97 sends none
+    if memory.get("parts"):
+        lines[-1] += f"   {_fmt(memory['available_gib'], '.1f', ' GiB')} available"
+        lines.append(" " * 12 + " · ".join(f"{part['title']} {part['gib']:.1f}" for part in memory["parts"]))
 
     if "usage" in payload:   # from an m97 older than 0.3.0, there is none
         for label, hours in (("today", payload["usage"]["today"]), ("7 days", payload["usage"]["last_7_days"])):

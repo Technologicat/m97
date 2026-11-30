@@ -2,7 +2,8 @@ import pathlib
 
 import pytest
 
-from m97.sensors import cpu_cores, make_sampler, parse_meminfo, parse_proc_stat
+from m97.sensors import (cgroup_memory, cpu_cores, make_sampler, parse_drm_fdinfo, parse_flat_keyed, parse_meminfo,
+                         parse_proc_stat)
 
 STAT_1 = "cpu  100 0 50 800 50 0 0 0 0 0\ncpu0 1 2 3 4 5 6 7 8 9 10\n"
 STAT_2 = "cpu  160 0 70 900 70 0 0 0 0 0\n"   # +80 busy of +200 total
@@ -106,3 +107,71 @@ def test_counter_reset_gives_none(tree):
     sample()
     write(tree / "proc/stat", "cpu  1 0 1 1 0 0 0 0 0 0\n")     # totals went backwards
     assert sample()["cpu_busy_pct"] is None
+
+
+# --------------------------------------------------------------------------------
+# RAM by kind, and what a cgroup holds
+
+def test_ram_by_kind_sums_to_the_total(tree):
+    gib = 2**20   # kB per GiB
+    write(tree / "proc/meminfo", f"MemTotal: {123 * gib} kB\nMemFree: {4 * gib} kB\nMemAvailable: {11 * gib} kB\n"
+                                 f"Buffers: {gib // 2} kB\nCached: {6 * gib} kB\nAnonPages: {5 * gib} kB\n")
+    first = make_sampler(root=tree)()
+    assert first["ram_free_gib"] == 4.0
+    assert first["ram_available_gib"] == 11.0
+    assert first["ram_programs_gib"] == 5.0
+    assert first["ram_cache_gib"] == 6.5
+    assert first["ram_kernel_gib"] == pytest.approx(123 - 4 - 5 - 6.5 - 104)
+    kinds = ("ram_free_gib", "ram_programs_gib", "ram_cache_gib", "ram_kernel_gib", "gtt_used_gib")
+    assert sum(first[kind] for kind in kinds) == pytest.approx(first["ram_total_gib"])
+
+
+def test_ram_by_kind_is_none_without_its_figures(tree):
+    first = make_sampler(root=tree)()   # the fixture's meminfo has no AnonPages nor Cached
+    assert first["ram_programs_gib"] is None and first["ram_cache_gib"] is None and first["ram_kernel_gib"] is None
+    assert first["ram_free_gib"] is not None
+
+
+def test_parse_flat_keyed():
+    assert parse_flat_keyed("anon 7\nfile 3\nbogus x\n") == {"anon": 7, "file": 3}
+
+
+DRM_FDINFO = ("drm-driver:\tamdgpu\ndrm-client-id:\t16\ndrm-pdev:\t0000:bd:00.0\n"
+              "drm-total-gtt:\t104580648 KiB\ndrm-shared-gtt:\t128 MiB\ndrm-resident-gtt:\t104580636 KiB\n"
+              "drm-memory-gtt: \t104580636 KiB\n")
+
+
+def test_parse_drm_fdinfo():
+    assert parse_drm_fdinfo(DRM_FDINFO) == (("0000:bd:00.0", "16"), 104580636 * 1024)
+    older = "drm-client-id:\t3\ndrm-memory-gtt:\t2 MiB\n"   # a kernel that gives only the older name
+    assert parse_drm_fdinfo(older) == (("", "3"), 2 * 2**20)
+    assert parse_drm_fdinfo("pos:\t0\nflags:\t02\n") is None, "not a DRM file"
+    assert parse_drm_fdinfo("drm-client-id:\t3\ndrm-resident-gtt:\t2 PiB\n") is None, "an unknown unit"
+
+
+def _process(root, pid, fds):
+    """A fake process: `fds` maps a descriptor to (link target, fdinfo text)."""
+    for fd, (target, info) in fds.items():
+        (root / f"proc/{pid}/fd").mkdir(parents=True, exist_ok=True)
+        (root / f"proc/{pid}/fd/{fd}").symlink_to(target)
+        write(root / f"proc/{pid}/fdinfo/{fd}", info)
+
+
+def test_cgroup_memory_sums_each_gpu_client_once(tmp_path):
+    scope = tmp_path / "sys/fs/cgroup/user.slice/libpod-abc.scope"
+    write(scope / "memory.stat", f"anon {7 * 2**30}\nfile {2**29}\nkernel 123\n")
+    write(scope / "cgroup.procs", "")
+    write(scope / "container/cgroup.procs", "100\n101\n")   # podman puts the processes one level down
+    client = "drm-client-id:\t5\ndrm-pdev:\tgpu\ndrm-resident-gtt:\t{} KiB\n"
+    _process(tmp_path, 100, {"7": ("/dev/dri/renderD128", client.format(2**20)),
+                             "8": ("/dev/dri/renderD128", client.format(2**20)),   # the same client again
+                             "9": ("/home/me/notes.txt", client.replace("5", "6").format(2**20))})
+    _process(tmp_path, 101, {"3": ("/dev/dri/renderD128", client.replace("5", "9").format(2**19))})
+    held = cgroup_memory("/user.slice/libpod-abc.scope", root=tmp_path)
+    assert held["ram"] == 7 * 2**30 and held["cache"] == 2**29
+    # Client 5 once (1 GiB) and client 9 (0.5 GiB). Descriptor 9 is not the GPU's, and its fdinfo is not read.
+    assert held["gtt"] == 2**30 + 2**29
+
+
+def test_cgroup_memory_of_a_gone_cgroup_is_none(tmp_path):
+    assert cgroup_memory("/user.slice/gone.service", root=tmp_path) is None
