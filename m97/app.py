@@ -28,19 +28,19 @@ CONTEXT_PREFILL = "#7c6cf0"
 CONTEXT_FREE = "rgba(124,108,240,.3)"
 
 
-# The memory bar's parts, (light, dark) per part key: the services in gufo's purple and two categorical hues,
-# raven-mcp in Raven-server's hue hatched, the rest in greys, the page cache hatched too since most of it is
-# given back when programs need it, and free memory in the empty track's grey. The bar sorts its parts by size,
-# so any two may touch: the three hues pass the colourblind-separation and lightness checks for every pair, in
-# both modes, and no fourth hue does (checked 2026-11-30). In light mode the orange and the aqua are under 3:1
-# against the card, so the legend gives every part's name and size in text.
+# The memory bar's parts, (light, dark) per part key: gufo in its purple, Open WebUI in orange, the two Raven
+# services in a deep and a sky blue, the rest in greys, the page cache hatched since most of it is given back
+# when programs need it, and free memory in the empty track's grey. The bar sorts its parts by size, so any two
+# may touch: the four colours pass the colourblind-separation and lightness checks for every pair, in both
+# modes (checked 2026-11-30), the deep blue against the purple only just. Some are under 3:1 against the card
+# (orange and sky blue in light mode, deep blue in dark), so the legend gives every part's name and size in text.
 MEMORY_COLORS = {"gufo": ("#7c6cf0", "#7c6cf0"),
                  "openwebui": ("#f47230", "#e76624"),
-                 "raven-server": ("#00b894", "#00a888"),
+                 "raven-server": ("#1a5fb4", "#1a5fb4"),
+                 "raven-mcp": ("#3fa6e0", "#3fa6e0"),
                  "other": ("#9e9e9e", "#b0b0b0"),
                  "kernel": ("#616161", "#808080")}
-MEMORY_HATCHED = {"raven-mcp": (("#00b894", "rgba(0,184,148,.3)"), ("#00a888", "rgba(0,168,136,.3)")),
-                  "cache": (("#9e9e9e", "rgba(128,128,128,.25)"), ("#b0b0b0", "rgba(128,128,128,.25)"))}
+MEMORY_HATCHED = {"cache": (("#9e9e9e", "rgba(128,128,128,.25)"), ("#b0b0b0", "rgba(128,128,128,.25)"))}
 _HATCH = "repeating-linear-gradient(135deg, {0} 0 2px, transparent 2px 5px), {1}"
 MEMORY_CSS = "\n".join(
     [f".m97-mem-{key} {{ background: {light}; }} .body--dark .m97-mem-{key} {{ background: {dark}; }}"
