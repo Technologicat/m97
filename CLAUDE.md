@@ -94,4 +94,9 @@ nodes with `ai-server`, and check that `document.body.innerText` no longer conta
 - **The page must not start processes on a timer.** Container state comes from `podman events` and the
   network from `nmcli monitor`; an `nmcli` call per refresh per tab was the one regression of this kind so
   far. Measure with `/proc/<pid>/stat` over 30 s before and after anything that might add load: about
-  0.5 % of one core for m97, plus about 0.1 % per open page, as of 2026-11-18.
+  2 % of one core with one page open, as of 2026-11-30 with all four services set up. To see where it goes,
+  `py-spy record --pid <pid> --format raw` (it needs `kernel.yama.ptrace_scope=0`).
+- **Reading `/proc/net/tcp` costs milliseconds, not microseconds.** The kernel writes out every socket on the
+  machine at each read, about 3.7 ms for both tables with the ~250 sockets on the AI server (2026-11-30), most
+  of them in TIME_WAIT. Read the tables once per sample for all the ports (`services.listen_scopes`): one read
+  per service was 45 % of m97's CPU time.
