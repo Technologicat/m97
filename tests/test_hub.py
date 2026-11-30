@@ -135,7 +135,7 @@ def test_a_running_container_is_unknown_until_its_readiness_is_checked(monkeypat
 
     hub = make_hub(monkeypatch, tmp_path, start=nothing, stop=nothing)
     monkeypatch.setattr(hub_module.services, "answers", lambda url: True)
-    monkeypatch.setattr(hub_module.services, "listen_scope", lambda port: "all")
+    monkeypatch.setattr(hub_module.services, "listen_scopes", lambda ports: dict.fromkeys(ports, "all"))
     monkeypatch.setattr(hub_module.services, "container_cgroup", nothing)
     hub._sample = lambda: {}
 
@@ -561,3 +561,31 @@ def test_memory_is_read_for_the_services_with_a_cgroup(monkeypatch, tmp_path):
     hub.cgroup.update(gufo="/libpod-gufo.scope", openwebui="/gone")
     assert hub._read_memory() == {"gufo": {"ram": 1, "cache": 2, "gtt": 3}}
     assert read == ["/libpod-gufo.scope", "/gone"]
+
+
+def test_a_tick_reads_the_socket_tables_once_for_all_services(monkeypatch, tmp_path):
+    async def nothing(*args, **kwargs):
+        return None
+
+    hub = make_hub(monkeypatch, tmp_path, start=nothing, stop=nothing, overrides=RAVEN)
+    reads = []
+
+    def listen_scopes(ports):
+        reads.append(sorted(ports))
+        return dict.fromkeys(ports, None)
+
+    def listen_scope(port):
+        raise AssertionError(f"port {port} read on its own")
+
+    monkeypatch.setattr(hub_module.services, "listen_scopes", listen_scopes)
+    monkeypatch.setattr(hub_module.services, "listen_scope", listen_scope)
+    async def unit_info(unit):
+        return {"ActiveState": "inactive", "Result": "", "ExecMainStatus": "", "ControlGroup": ""}
+
+    monkeypatch.setattr(hub_module.services, "unit_info", unit_info)
+    hub._sample = lambda: {}
+    hub.state.update(gufo="running", openwebui="running")   # so the containers' ports are wanted too
+    monkeypatch.setattr(hub, "_poll_gufo", nothing)
+    monkeypatch.setattr(hub_module.services, "answers", lambda url: True)
+    asyncio.run(hub._tick())
+    assert reads == [[3000, 5100, 8080, 8130]]

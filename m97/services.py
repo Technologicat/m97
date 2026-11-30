@@ -30,7 +30,7 @@ __all__ = ["Service", "gufo_service", "openwebui_service",
            "answers", "is_ready", "start", "stop",
            "follow_events", "EVENT_STATES",
            "derive_status",
-           "listen_scope", "parse_proc_net_tcp", "service_url"]
+           "listen_scopes", "listen_scope", "parse_proc_net_tcp", "service_url"]
 
 logger = logging.getLogger(__name__)
 
@@ -320,10 +320,15 @@ def answers(url):
         return False
 
 
-def is_ready(service):
-    """Whether `service` is up: its `ready_url` answers 200, or, if it has none, something listens on its port."""
+def is_ready(service, *, maybe_listening=None):
+    """Whether `service` is up: its `ready_url` answers 200, or, if it has none, something listens on its port.
+
+    `maybe_listening` says whether something does, if the caller has just read that; `None` reads it afresh.
+    """
     if service.ready_url:
         return answers(service.ready_url)
+    if maybe_listening is not None:
+        return maybe_listening
     return listen_scope(service.port) is not None
 
 
@@ -498,23 +503,36 @@ def parse_proc_net_tcp(text, port):
     return addresses
 
 
-def listen_scope(port, *, root="/"):
-    """Whether something listens on TCP `port`: `"all"` (all interfaces), `"local"` (loopback only), or `None`.
+def listen_scopes(ports, *, root="/"):
+    """Whether something listens on each TCP port of `ports`: `{port: scope}`, the scope being `"all"` (all
+    interfaces), `"local"` (loopback only), or `None`.
 
     Read from the kernel's socket tables, so it holds whoever started the service. The containers run with
     `--network host`, so their sockets are in the host's tables, like the units'.
     """
-    addresses = []
+    # The kernel writes out every socket on the machine at each read, a few milliseconds' work with a few
+    # hundred of them, so the tables are read once for all the ports.
+    texts = []
     for table in ("tcp", "tcp6"):
         try:
-            addresses += parse_proc_net_tcp(pathlib.Path(root, "proc/net", table).read_text(), port)
+            texts.append(pathlib.Path(root, "proc/net", table).read_text())
         except OSError:
             continue
-    if any(a in _ANY for a in addresses):
-        return "all"
-    if addresses:
-        return "local" if all(a in _LOOPBACK for a in addresses) else "all"
-    return None
+    scopes = {}
+    for port in ports:
+        addresses = [address for text in texts for address in parse_proc_net_tcp(text, port)]
+        if any(a in _ANY for a in addresses):
+            scopes[port] = "all"
+        elif addresses:
+            scopes[port] = "local" if all(a in _LOOPBACK for a in addresses) else "all"
+        else:
+            scopes[port] = None
+    return scopes
+
+
+def listen_scope(port, *, root="/"):
+    """Whether something listens on TCP `port`; see `listen_scopes`."""
+    return listen_scopes([port], root=root)[port]
 
 
 def service_url(service, scope):

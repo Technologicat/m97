@@ -6,9 +6,9 @@ import sys
 import pytest
 
 from m97 import services
-from m97.services import (Service, configured_services, derive_status, gufo_run_args, listen_scope,
-                          openwebui_run_args, run, parse_proc_net_tcp, read_only_mounts, start, stop, unit_info,
-                          unit_status)
+from m97.services import (Service, configured_services, derive_status, gufo_run_args, is_ready, listen_scope,
+                          listen_scopes, openwebui_run_args, run, parse_proc_net_tcp, read_only_mounts, start, stop,
+                          unit_info, unit_status)
 from m97.settings import load, merge
 
 SETTINGS = load(pathlib.Path("/nonexistent/settings.toml"))   # the shipped defaults
@@ -396,3 +396,18 @@ def test_podman_run_goes_in_a_scope_of_its_own(monkeypatch):
     asyncio.run(start(SERVICE, lan=False, run=run, ready=ready_after(0), clock=fake_clock(), poll=0))
     podman_run = next(a for a in seen if "run" in a and "podman" in a and a[a.index("podman") + 1] == "run")
     assert podman_run[:3] == ("systemd-run", "--user", "--scope")
+
+
+def test_listen_scopes_answers_every_port_from_one_read(tmp_path):
+    (tmp_path / "proc/net").mkdir(parents=True)
+    (tmp_path / "proc/net/tcp").write_text(TCP)
+    assert listen_scopes([8080, 3000, 9999], root=tmp_path) == {8080: "all", 3000: "local", 9999: None}
+    assert listen_scopes([], root=tmp_path) == {}
+
+
+def test_is_ready_takes_the_listening_it_is_given(monkeypatch):
+    unit = Service(key="raven-mcp", title="raven-mcp", unit="m97-raven-mcp", run_args=None, ready_url="",
+                   start_timeout=1, port=8130)
+    monkeypatch.setattr(services, "listen_scope", lambda port: "all")
+    assert is_ready(unit, maybe_listening=False) is False, "the caller's answer, not a fresh read"
+    assert is_ready(unit) is True, "without one, it reads"

@@ -518,24 +518,25 @@ class Hub:
     async def _tick(self):
         now = time.monotonic()
         self.latest = await asyncio.to_thread(self._sample)
+        scopes = await asyncio.to_thread(services.listen_scopes, [s.port for s in self.services.values()])
         for key, service in self.services.items():
             if service.unit:
                 # A unit's port is read every sample, since its opening and closing are the only events there
                 # are: systemd signals only clients that have subscribed over D-Bus.
-                self.scope[key] = await asyncio.to_thread(services.listen_scope, service.port)
+                self.scope[key] = scopes[service.port]
                 listening = self.scope[key] is not None
                 if listening != self._listening[key]:
                     self._listening[key] = listening
                     await self._refresh_unit(key)
                 self.state[key] = services.unit_status(self._unit_active[key], listening=listening)
             else:
-                self.scope[key] = (await asyncio.to_thread(services.listen_scope, service.port)
-                                   if self.state[key] == "running" else None)
+                self.scope[key] = scopes[service.port] if self.state[key] == "running" else None
             if self.state[key] in ("running", "outside"):
                 if key == "gufo":
                     await self._poll_gufo(now)
                 else:
-                    self.ready[key] = await asyncio.to_thread(services.is_ready, service)
+                    self.ready[key] = await asyncio.to_thread(services.is_ready, service,
+                                                              maybe_listening=scopes[service.port] is not None)
                 self.ready_known[key] = True
             else:
                 self.ready[key] = self.ready_known[key] = False
