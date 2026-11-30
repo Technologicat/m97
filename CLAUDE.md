@@ -100,3 +100,6 @@ nodes with `ai-server`, and check that `document.body.innerText` no longer conta
   machine at each read, about 3.7 ms for both tables with the ~250 sockets on the AI server (2026-11-30), most
   of them in TIME_WAIT. Read the tables once per sample for all the ports (`services.listen_scopes`): one read
   per service was 45 % of m97's CPU time.
+  - Nearly all the TIME_WAIT sockets are on gufo's side, from local clients, m97's polls among them: gufo
+    answers `Connection: close` even to an HTTP/1.1 request, so it closes every connection itself, and a
+    keep-alive connection from m97 cannot reduce them.
