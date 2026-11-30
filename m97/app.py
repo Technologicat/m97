@@ -102,6 +102,10 @@ def build(hub):
         if scheme.lower() != "bearer" or not access.token_matches(hub.control_token, token):
             return JSONResponse({"error": "only for the user m97 runs as: the token is missing or wrong"},
                                 status_code=403)
+        if key == "all" and verb in ("start", "stop"):
+            outcome = await hub.run_all(verb)
+            return {"services": {k: {"status": status, "error": error or None}
+                                 for k, (status, error) in outcome.items()}}
         if key not in hub.services or verb not in ("start", "stop", "restart"):
             return JSONResponse({"error": f"no such service or action: {key} {verb}"}, status_code=404)
         outcome = await hub.run_action(key, verb)

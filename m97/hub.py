@@ -360,6 +360,17 @@ class Hub:
         keys = [key for key in self.services if self.status(key) != "stopped" and self.state[key] != "outside"]
         return asyncio.create_task(self._run_sequence(self._stop_in_order(keys)))
 
+    async def run_all(self, verb):
+        """Start or stop all services (`verb`), and wait until that is done; for `POST /api/services/all/<verb>`.
+
+        Returns `{key: (status, error)}` for every service, `error` being `""` where there is none. If the
+        caller is cancelled, the sequence goes on.
+        """
+        task = self.start_all() if verb == "start" else self.stop_all()
+        # A later start-all or stop-all may cancel this one; then the statuses say how far it got.
+        await asyncio.gather(asyncio.shield(task), return_exceptions=True)
+        return {key: (self.status(key), self.error[key]) for key in self.services}
+
     async def _run_sequence(self, coro):
         # One sequence at a time: a stop-all pressed while a start-all waits for gufo must keep Open WebUI from
         # starting after it.

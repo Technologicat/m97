@@ -107,3 +107,26 @@ def test_service_verb_without_a_token_asks_nothing(monkeypatch, tmp_path, capsys
 def test_service_verb_needs_a_known_action():
     with pytest.raises(SystemExit):
         main(["gufo", "reload"])
+
+
+def test_all_verb_posts_once_and_reports_each_service(monkeypatch, tmp_path, capsys, token):
+    seen = []
+
+    def urlopen(request, timeout):
+        seen.append((request.full_url, timeout))
+        return _FakeResponse(json.dumps({"services": {
+            "gufo": {"status": "running", "error": None},
+            "openwebui": {"status": "stopped", "error": "Open WebUI stopped while starting"}}}).encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    assert main(["--settings", str(tmp_path / "none.toml"), "all", "start"]) == 1, "one failure fails the whole"
+    # The default start timeouts: gufo 600, Open WebUI 300, Raven-server 300, raven-mcp 60.
+    assert seen == [("http://127.0.0.1:8097/api/services/all/start", 600 + 300 + 300 + 60 + 120)]
+    captured = capsys.readouterr()
+    assert captured.out == "m97: starting all services...\nm97: gufo running\nm97: Open WebUI stopped\n"
+    assert "Open WebUI stopped while starting" in captured.err
+
+
+def test_all_verb_has_no_restart():
+    with pytest.raises(SystemExit):
+        main(["all", "restart"])

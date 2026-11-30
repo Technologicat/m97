@@ -476,3 +476,24 @@ def test_stop_all_during_start_all_keeps_the_waiting_services_from_starting(monk
     hub = asyncio.run(scenario())
     assert events == ["start", "start cancelled", "stop"], "only gufo was started, and its start cancelled"
     assert hub.note["openwebui"] == ""
+
+
+def test_run_all_waits_for_the_sequence_and_reports_every_service(monkeypatch, tmp_path):
+    events = []
+    start, logged_stop = _logged_actions(events)
+    hubs = []
+
+    async def stop(service):
+        await logged_stop(service)
+        hubs[0].state[service.key] = None   # what podman's event of the removal would do
+
+    async def scenario():
+        hub = make_hub(monkeypatch, tmp_path, start=start, stop=stop)
+        hubs.append(hub)
+        for key in ("gufo", "openwebui"):
+            _set_running(hub, key)
+        return await hub.run_all("stop")
+
+    outcome = asyncio.run(scenario())
+    assert events[-1] == "stopped gufo", "run_all returned before the sequence was done"
+    assert outcome == {"gufo": ("stopped", ""), "openwebui": ("stopped", "")}

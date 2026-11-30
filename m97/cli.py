@@ -13,6 +13,7 @@
     m97 raven-mcp start | stop | restart
                                start, stop or restart a service through the running m97, as its buttons do;
                                the Raven ones once set up in the settings
+    m97 all start | stop       start or stop all services, each in its turn, as Start all and Stop all do
 """
 
 import argparse
@@ -230,40 +231,64 @@ def control(args):
         print(f"m97: {title} is not set up: give its `command` in the [{args.service}] table of {args.settings}, "
               f"then restart m97.", file=sys.stderr)
         return 1
-    url = f"http://127.0.0.1:{settings['server']['port']}/api/services/{args.service}/{args.action}"
     # The request returns when the action is done; a start may take the whole of its timeout.
-    timeout = settings[args.service]["start_timeout"] + 120
+    result, code = _ask(settings, f"{args.service}/{args.action}", what=f"{_DOING[args.action]} {title}",
+                        timeout=settings[args.service]["start_timeout"] + 120)
+    if result is None:
+        return code
+    print(f"m97: {title} {result['status']}")
+    if result.get("error"):
+        print(result["error"], file=sys.stderr)
+        return 1
+    return 0
+
+
+def control_all(args):
+    """Start or stop all services through the running m97, each in its turn, and wait until that is done."""
+    settings = _load_settings(args.settings)
+    # A start of all may wait for each service in a chain in turn; the sum of all their timeouts bounds that.
+    timeout = sum(settings[key]["start_timeout"] for key in SERVICES) + 120
+    result, code = _ask(settings, f"all/{args.action}", what=f"{_DOING[args.action]} all services", timeout=timeout)
+    if result is None:
+        return code
+    failed = False
+    for key, outcome in result["services"].items():
+        print(f"m97: {SERVICES.get(key, key)} {outcome['status']}")
+        if outcome.get("error"):
+            print(outcome["error"], file=sys.stderr)
+            failed = True
+    return 1 if failed else 0
+
+
+def _ask(settings, route, *, what, timeout):
+    """POST to the running m97's `/api/services/<route>`, saying `what` is being done; returns `(result, None)`,
+    or `(None, exit_status)` with the reason already printed."""
+    url = f"http://127.0.0.1:{settings['server']['port']}/api/services/{route}"
     path = access.token_path(intent.default_state_path())
     token = access.read_token(path)
     if token is None:
         print(f"m97: cannot read {path}, which m97 writes when it starts. Is it running, as this user? "
               f"'m97 status' says.", file=sys.stderr)
-        return 1
-    print(f"m97: {_DOING[args.action]} {title}...", flush=True)
+        return None, 1
+    print(f"m97: {what}...", flush=True)
     request = urllib.request.Request(url, data=b"", method="POST", headers={"Authorization": f"Bearer {token}"})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            result = json.loads(response.read().decode("utf-8"))
+            return json.loads(response.read().decode("utf-8")), None
     except urllib.error.HTTPError as exc:
         try:
             message = json.loads(exc.read().decode("utf-8"))["error"]
         except (ValueError, KeyError, TypeError):
             message = f"HTTP {exc.code}"
         print(f"m97: {message}", file=sys.stderr)
-        return 1
+        return None, 1
     except (OSError, urllib.error.URLError) as exc:
         print(f"m97: no answer from m97 at {url}: {getattr(exc, 'reason', exc)}. Is it running? 'm97 status' says.",
               file=sys.stderr)
-        return 1
+        return None, 1
     except KeyboardInterrupt:
-        print(f"\nm97: no longer waiting; m97 goes on {_DOING[args.action]} {title}, and 'm97 report' shows how it went.",
-              file=sys.stderr)
-        return 130
-    print(f"m97: {title} {result['status']}")
-    if result.get("error"):
-        print(result["error"], file=sys.stderr)
-        return 1
-    return 0
+        print(f"\nm97: no longer waiting; m97 goes on {what}, and 'm97 report' shows how it went.", file=sys.stderr)
+        return None, 130
 
 
 def logs(args):
@@ -305,6 +330,9 @@ def main(argv=None):
         p = verbs.add_parser(key, help=f"start, stop or restart {title} through the running m97")
         p.add_argument("action", choices=list(_DOING), help="what to do")
         p.set_defaults(run=control, service=key)
+    p = verbs.add_parser("all", help="start or stop all services through the running m97, each in its turn")
+    p.add_argument("action", choices=["start", "stop"], help="what to do")
+    p.set_defaults(run=control_all)
 
     p = verbs.add_parser("logs", help="the service's log")
     p.add_argument("-f", "--follow", action="store_true", help="keep following it")

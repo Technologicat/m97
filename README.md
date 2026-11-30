@@ -109,6 +109,7 @@ m97 gufo start | stop
 m97 openwebui start | stop | restart
 m97 raven-server start | stop | restart    # once set up; see Raven, under Configuration
 m97 raven-mcp start | stop | restart
+m97 all start | stop         # as Start all and Stop all do, each service in its turn
 ```
 
 Each waits until the action is done, and exits with status 1 if it failed. One still waiting when m97 itself
