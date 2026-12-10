@@ -6,6 +6,10 @@ This project adheres to [semantic versioning](https://semver.org/). Dates are IS
 
 ---
 
+## 0.4.1 (in progress)
+
+*No user-visible changes yet.*
+
 ## 0.4.0 — Quoth the Raven — 2026-12-10
 
 ### Added
