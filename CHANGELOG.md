@@ -25,7 +25,7 @@ This project adheres to [semantic versioning](https://semver.org/). Dates are IS
   - Start all starts each stopped service after the ones it needs: Open WebUI once gufo is up, raven-mcp once Raven-server is. Stop all stops them in the reverse order.
   - Stop all leaves alone a service started outside m97. Pressing one while the other is under way cancels the services still waiting.
   - From a shell, `m97 all start` and `m97 all stop`, which wait until every service is done and report each one.
-  - The single Start and Stop keep the same order for what is already under way: Start on Open WebUI while gufo is starting waits until gufo is up. They do not start or stop a service by themselves.
+  - The single Start and Stop keep the same order: Start on Open WebUI while gufo is starting waits until gufo is up. With gufo stopped, it is refused, saying to start gufo first.
 - **What holds the RAM**, on the Memory card: a bar of its parts, largest first, with a legend and a tooltip on each part.
   - Each service's part counts its RAM and its GTT together, so it answers whether another model or service would fit. Then other programs, the kernel, the page cache (hatched, since most of it is given back when needed), and the free rest.
   - The RAM line says how much is available too.

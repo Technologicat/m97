@@ -213,17 +213,21 @@ class Hub:
             self.error[key] = await services.stop(service) or ""
             return
         self.action[key], self.error[key] = verb, ""
-        error = None
+        error = refusal = None
         try:
             await self._wait_for_neighbours(key, verb)
             if verb == "start":
+                refusal = await self._needs_missing(key)
+            if refusal:
+                error = refusal
+            elif verb == "start":
                 # On a trusted network the services serve the LAN; elsewhere they stay on this machine,
                 # whoever pressed the button.
                 trusted = await self.decision()
                 error = await services.start(service, lan=trusted.allowed)
             else:
                 error = await services.stop(service)
-            if service.unit:
+            if service.unit and not refusal:
                 # Before `action` is cleared: no event says a unit changed, and until this is read, the state
                 # would be computed from the unit's state before the action.
                 await self._refresh_unit(key)
@@ -237,14 +241,25 @@ class Hub:
                 self.action[key] = None
                 self.note[key] = ""
         self.error[key] = error or ""
-        if verb == "start" and error:
+        if verb == "start" and error and not refusal:
             self._crash[key] = error   # remembered like a crash: it will not be autostarted until it has run
+
+    async def _needs_missing(self, key):
+        """Why `key` cannot start, if a service in its `after` is not running; or `None`.
+
+        Asked of podman and systemd afresh: at boot, autostart runs before the first look at them.
+        """
+        missing = [self.services[k].title for k in self.services[key].after
+                   if await services.state(self.services[k]) not in ("running", "outside")]
+        if not missing:
+            return None
+        titles = " and ".join(missing)
+        return f"{self.services[key].title} needs {titles}: start {titles} first, or use Start all."
 
     async def _wait_for_neighbours(self, key, verb):
         """Before starting a service, wait for the starts and restarts under way of those in its `after`; before
         stopping one, for the stops under way of those naming it in theirs. A service not already being started
-        or stopped is not waited for, nor started or stopped: Start on Open WebUI with gufo stopped starts
-        Open WebUI alone.
+        or stopped is not waited for, nor started or stopped; `_needs_missing` then refuses a start.
 
         The service counts as starting or stopping meanwhile, so its Start is disabled and a Stop cancels the wait.
         """

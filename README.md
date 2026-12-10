@@ -154,8 +154,8 @@ switches between dark and light. From the top:
   - **Start** and **Stop**. Stop also cancels a start still in progress.
     - They keep the same order as Start all and Stop all: Start on Open WebUI while gufo is starting waits
       until gufo is up, and Stop on gufo while Open WebUI is stopping waits for that.
-    - A service not already starting or stopping is left as it is: Start on Open WebUI with gufo stopped starts
-      Open WebUI alone.
+    - Start is refused while a service it needs is stopped, saying which to start first: Open WebUI needs
+      gufo, and raven-mcp needs Raven-server.
   - **Start all** and **Stop all**, at the top of the card. Start all starts each stopped service after the
     ones it needs: Open WebUI once gufo is up, raven-mcp once Raven-server is. Stop all stops them the other
     way round, and leaves alone a service started outside m97. Each cancels the other while it waits.

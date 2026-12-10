@@ -8,10 +8,40 @@ RAVEN = {"raven-server": {"command": "/opt/raven/raven-server"}, "raven-mcp": {"
 
 
 def make_hub(monkeypatch, tmp_path, *, start, stop, overrides=None):
-    monkeypatch.setattr(hub_module.services, "start", start)
-    monkeypatch.setattr(hub_module.services, "stop", stop)
+    """A hub whose services `start` and `stop` as given. A start or stop that succeeds sets the hub's state as
+    podman's event, or a unit's port opening or closing, would; `services.state` and `services.unit_info`
+    answer from it, so that no test asks the real podman or systemd."""
     settings = merge(load("/nonexistent/settings.toml"), overrides or {})
     hub = hub_module.Hub(settings, state_path=tmp_path / "state.json")
+
+    async def started(service, *, lan):
+        maybe_error = await start(service, lan=lan)
+        if not maybe_error:
+            hub.state[service.key] = "running"
+            if service.unit:
+                hub._listening[service.key] = True
+        return maybe_error
+
+    async def stopped(service):
+        maybe_error = await stop(service)
+        if not maybe_error:
+            hub.state[service.key] = None
+            if service.unit:
+                hub._listening[service.key] = False
+        return maybe_error
+
+    async def state(service):
+        return hub.state[service.key]
+
+    async def unit_info(unit):
+        key = next(k for k, service in hub.services.items() if service.unit == unit)
+        return {"ActiveState": "active" if hub.state[key] == "running" else "inactive", "Result": "success",
+                "ExecMainStatus": "0", "ControlGroup": ""}
+
+    monkeypatch.setattr(hub_module.services, "start", started)
+    monkeypatch.setattr(hub_module.services, "stop", stopped)
+    monkeypatch.setattr(hub_module.services, "state", state)
+    monkeypatch.setattr(hub_module.services, "unit_info", unit_info)
 
     async def decision():
         return hub.access
@@ -193,7 +223,8 @@ def test_restart_stops_then_starts_and_stays_wanted_running(monkeypatch, tmp_pat
 
     hub, outcome = asyncio.run(scenario())
     assert events == ["stop", "start"]
-    assert outcome == ("stopped", "")       # the fake start leaves no container behind; the hub reports what it sees
+    # Running, as the fake start leaves it; with no sampling loop here to check readiness, `unknown`.
+    assert outcome == ("unknown", "")
     assert hub._restarting == set()
 
 
@@ -289,7 +320,6 @@ def test_autostart_brings_up_raven_server_before_raven_mcp(monkeypatch, tmp_path
 
     async def scenario():
         hub = make_hub(monkeypatch, tmp_path, start=start, stop=nothing, overrides=RAVEN)
-        monkeypatch.setattr(hub_module.services, "state", nothing)
         monkeypatch.setattr(hub_module.access, "active_connections", lambda: [("uuid", [
             hub_module.access.ipaddress.ip_interface("192.168.1.5/24")])])
         hub.want = {"raven-mcp": "running", "raven-server": "running", "gufo": None, "openwebui": None}
@@ -407,12 +437,8 @@ def test_start_all_starts_the_stopped_services_each_after_those_it_needs(monkeyp
     events = []
     start, stop = _logged_actions(events)
 
-    async def state(service):
-        return "running" if service.key == "raven-server" else None
-
     async def scenario():
         hub = make_hub(monkeypatch, tmp_path, start=start, stop=stop, overrides=RAVEN)
-        monkeypatch.setattr(hub_module.services, "state", state)
         _set_running(hub, "raven-server")
         await hub.start_all()
         assert all(not note for note in hub.note.values()), f"notes left behind: {hub.note}"
@@ -586,16 +612,55 @@ def test_a_stop_during_the_wait_cancels_it_and_leaves_the_other_start_running(mo
     assert hub.action["openwebui"] is None and hub.note["openwebui"] == ""
 
 
-def test_a_start_does_not_wait_for_a_service_that_is_not_starting(monkeypatch, tmp_path):
+def test_a_start_is_refused_while_a_service_it_needs_is_stopped(monkeypatch, tmp_path):
     events = []
     start, stop = _logged_actions(events, load=0)
 
     async def scenario():
         hub = make_hub(monkeypatch, tmp_path, start=start, stop=stop)
-        await asyncio.wait_for(hub.start_service("openwebui"), timeout=1.0)
+        outcome = await hub.run_action("openwebui", "start")
+        return hub, outcome
 
-    asyncio.run(scenario())
-    assert events == ["start openwebui", "ready openwebui"], "Start on Open WebUI starts it alone"
+    hub, outcome = asyncio.run(scenario())
+    assert events == [], "Open WebUI was started without gufo, or gufo was started for it"
+    assert outcome == ("stopped", "Open WebUI needs gufo: start gufo first, or use Start all.")
+    assert not hub._crash["openwebui"], "a refused start is not a crash, and must not hold back autostart"
+    assert hub.action["openwebui"] is None and hub.note["openwebui"] == ""
+
+
+def test_a_start_is_refused_when_the_start_it_waited_for_fails(monkeypatch, tmp_path):
+    events = []
+    logged_start, stop = _logged_actions(events, load=0.05)
+
+    async def start(service, *, lan):
+        await logged_start(service, lan=lan)
+        return "gufo: out of memory" if service.key == "gufo" else None
+
+    async def scenario():
+        hub = make_hub(monkeypatch, tmp_path, start=start, stop=stop)
+        hub.start_service("gufo")
+        await _settle()
+        outcome = await hub.run_action("openwebui", "start")
+        return hub, outcome
+
+    hub, outcome = asyncio.run(scenario())
+    assert "start openwebui" not in events
+    assert outcome == ("stopped", "Open WebUI needs gufo: start gufo first, or use Start all.")
+    assert hub.error["gufo"] == "gufo: out of memory"
+
+
+def test_a_start_goes_ahead_when_what_it_needs_runs_outside_m97(monkeypatch, tmp_path):
+    events = []
+    start, stop = _logged_actions(events, load=0)
+
+    async def scenario():
+        hub = make_hub(monkeypatch, tmp_path, start=start, stop=stop, overrides=RAVEN)
+        hub.state["raven-server"] = "outside"
+        return await hub.run_action("raven-mcp", "start")
+
+    outcome = asyncio.run(scenario())
+    assert events == ["start raven-mcp", "ready raven-mcp"]
+    assert outcome[1] == ""
 
 
 def test_a_stop_waits_for_the_stop_under_way_of_a_service_that_needs_it(monkeypatch, tmp_path):
