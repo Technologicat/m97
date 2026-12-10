@@ -9,8 +9,8 @@ RAVEN = {"raven-server": {"command": "/opt/raven/raven-server"}, "raven-mcp": {"
 
 def make_hub(monkeypatch, tmp_path, *, start, stop, overrides=None):
     """A hub whose services `start` and `stop` as given. A start or stop that succeeds sets the hub's state as
-    podman's event, or a unit's port opening or closing, would; `services.state` and `services.unit_info`
-    answer from it, so that no test asks the real podman or systemd."""
+    podman's event, or a unit's going active or inactive, would; `services.state`, `services.unit_info`
+    and `services.listen_scope` answer from it, so that no test asks the real podman, systemd or kernel."""
     settings = merge(load("/nonexistent/settings.toml"), overrides or {})
     hub = hub_module.Hub(settings, state_path=tmp_path / "state.json")
 
@@ -18,16 +18,12 @@ def make_hub(monkeypatch, tmp_path, *, start, stop, overrides=None):
         maybe_error = await start(service, lan=lan)
         if not maybe_error:
             hub.state[service.key] = "running"
-            if service.unit:
-                hub._listening[service.key] = True
         return maybe_error
 
     async def stopped(service):
         maybe_error = await stop(service)
         if not maybe_error:
             hub.state[service.key] = None
-            if service.unit:
-                hub._listening[service.key] = False
         return maybe_error
 
     async def state(service):
@@ -40,8 +36,13 @@ def make_hub(monkeypatch, tmp_path, *, start, stop, overrides=None):
 
     monkeypatch.setattr(hub_module.services, "start", started)
     monkeypatch.setattr(hub_module.services, "stop", stopped)
+    def listen_scope(port):
+        running = [k for k, service in hub.services.items() if service.port == port and hub.state[k] == "running"]
+        return "all" if running else None
+
     monkeypatch.setattr(hub_module.services, "state", state)
     monkeypatch.setattr(hub_module.services, "unit_info", unit_info)
+    monkeypatch.setattr(hub_module.services, "listen_scope", listen_scope)
 
     async def decision():
         return hub.access
@@ -373,12 +374,10 @@ def _unit_hub(monkeypatch, tmp_path, infos):
 
 def test_a_unit_that_fails_by_itself_is_reported(monkeypatch, tmp_path):
     hub = _unit_hub(monkeypatch, tmp_path, [("active", "success"), ("active", "success"), ("failed", "exit-code")])
-    hub._listening["raven-mcp"] = True
-    asyncio.run(hub._refresh_unit("raven-mcp"))
+    asyncio.run(hub._refresh_unit("raven-mcp", maybe_listening=True))
     assert hub.state["raven-mcp"] == "running" and hub.error["raven-mcp"] == ""
     # The port closes; systemd still says active for a moment, then failed.
-    hub._listening["raven-mcp"] = False
-    asyncio.run(hub._refresh_unit("raven-mcp", settle=0))
+    asyncio.run(hub._refresh_unit("raven-mcp", maybe_listening=False, settle=0))
     assert hub.state["raven-mcp"] == "failed"
     assert "raven-mcp stopped unexpectedly" in hub.error["raven-mcp"] and "(exit code 3)" in hub.error["raven-mcp"]
     assert "journalctl --user -u m97-raven-mcp" in hub.error["raven-mcp"]
@@ -387,27 +386,37 @@ def test_a_unit_that_fails_by_itself_is_reported(monkeypatch, tmp_path):
 
 def test_a_killed_unit_is_reported_without_an_exit_code(monkeypatch, tmp_path):
     hub = _unit_hub(monkeypatch, tmp_path, [("active", "success"), ("failed", "signal")])
-    hub._listening["raven-mcp"] = True
-    asyncio.run(hub._refresh_unit("raven-mcp"))
-    hub._listening["raven-mcp"] = False
-    asyncio.run(hub._refresh_unit("raven-mcp", settle=0))
+    asyncio.run(hub._refresh_unit("raven-mcp", maybe_listening=True))
+    asyncio.run(hub._refresh_unit("raven-mcp", maybe_listening=False, settle=0))
     assert "(signal)" in hub.error["raven-mcp"] and "exit code" not in hub.error["raven-mcp"]
+
+
+def test_a_stopped_unit_reads_stopped_before_the_next_sample(monkeypatch, tmp_path):
+    async def nothing(*args, **kwargs):
+        return None
+
+    async def scenario():
+        hub = make_hub(monkeypatch, tmp_path, start=nothing, stop=nothing, overrides=RAVEN)
+        # As the last sample left it: the unit active, its port open.
+        hub.state["raven-server"], hub._unit_active["raven-server"] = "running", "active"
+        hub._listening["raven-server"] = True
+        hub.ready["raven-server"] = hub.ready_known["raven-server"] = True
+        return await hub.run_action("raven-server", "stop")
+
+    assert asyncio.run(scenario()) == ("stopped", ""), "the port as last sampled made it read as run outside m97"
 
 
 def test_a_unit_found_failed_at_the_first_look_is_not_news(monkeypatch, tmp_path):
     hub = _unit_hub(monkeypatch, tmp_path, [("failed", "exit-code")])
-    hub._listening["raven-mcp"] = False
-    asyncio.run(hub._refresh_unit("raven-mcp", settle=0))
+    asyncio.run(hub._refresh_unit("raven-mcp", maybe_listening=False, settle=0))
     assert hub.state["raven-mcp"] == "failed"
     assert hub.error["raven-mcp"] == ""
 
 
 def test_a_unit_stopped_from_a_shell_is_not_a_crash(monkeypatch, tmp_path):
     hub = _unit_hub(monkeypatch, tmp_path, [("active", "success"), ("inactive", "success")])
-    hub._listening["raven-mcp"] = True
-    asyncio.run(hub._refresh_unit("raven-mcp"))
-    hub._listening["raven-mcp"] = False
-    asyncio.run(hub._refresh_unit("raven-mcp", settle=0))
+    asyncio.run(hub._refresh_unit("raven-mcp", maybe_listening=True))
+    asyncio.run(hub._refresh_unit("raven-mcp", maybe_listening=False, settle=0))
     assert hub.state["raven-mcp"] is None and hub.error["raven-mcp"] == ""
 
 
@@ -723,8 +732,7 @@ def test_a_unit_cgroup_comes_from_systemd(monkeypatch, tmp_path):
                 "ControlGroup": f"/app.slice/{unit}.service"}
 
     monkeypatch.setattr(hub_module.services, "unit_info", unit_info)
-    hub._listening["raven-mcp"] = True
-    asyncio.run(hub._refresh_unit("raven-mcp"))
+    asyncio.run(hub._refresh_unit("raven-mcp", maybe_listening=True))
     assert hub.cgroup["raven-mcp"] == "/app.slice/m97-raven-mcp.service"
 
 

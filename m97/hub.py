@@ -319,22 +319,31 @@ class Hub:
             return
         await self._report_crash(key, None if maybe_exit_code is None else f"exit code {maybe_exit_code}")
 
-    async def _refresh_unit(self, key, *, settle=2.0):
+    async def _refresh_unit(self, key, *, maybe_listening=None, settle=2.0):
         """Ask systemd for a unit service's state, and report a crash if the unit has just failed by itself.
 
         Called when the service's port opens or closes, at m97's start, and after m97 starts or stops it.
+        `maybe_listening` is whether the port is open, if just read; otherwise it is read here.
         A deliberate stop leaves the unit inactive (m97 resets one that failed while stopping); a crash leaves
         it failed.
         """
         service = self.services[key]
+
+        async def listening_now():
+            # Read afresh rather than taken from the last sample: just after a stop, that still has the port
+            # open, and an inactive unit with its port open reads as one started outside m97.
+            return await asyncio.to_thread(services.listen_scope, service.port) is not None
+
         info = await services.unit_info(service.unit)
-        if info["ActiveState"] in ("active", "deactivating") and not self._listening[key]:
+        listening = await listening_now() if maybe_listening is None else maybe_listening
+        if info["ActiveState"] in ("active", "deactivating") and not listening:
             # The port closes a moment before systemd has seen the process exit.
             await asyncio.sleep(settle)
-            info = await services.unit_info(service.unit)
+            info, listening = await services.unit_info(service.unit), await listening_now()
+        self._listening[key] = listening
         was, self._unit_active[key] = self._unit_active[key], info["ActiveState"]
         self.cgroup[key] = info["ControlGroup"] or None
-        self.state[key] = services.unit_status(info["ActiveState"], listening=bool(self._listening[key]))
+        self.state[key] = services.unit_status(info["ActiveState"], listening=listening)
         # `was` is `None` at the first look, and a unit that failed while m97 was not running is not news.
         if info["ActiveState"] == "failed" and was not in (None, "failed") and self.action[key] is None:
             # `ExecMainStatus` is the exit code only when the process exited; killed, it is the signal.
@@ -571,7 +580,7 @@ class Hub:
                 listening = self.scope[key] is not None
                 if listening != self._listening[key]:
                     self._listening[key] = listening
-                    await self._refresh_unit(key)
+                    await self._refresh_unit(key, maybe_listening=listening)
                 self.state[key] = services.unit_status(self._unit_active[key], listening=listening)
             else:
                 self.scope[key] = scopes[service.port] if self.state[key] == "running" else None
