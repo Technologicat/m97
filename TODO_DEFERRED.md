@@ -16,3 +16,7 @@ than today, out of the ~16 GiB of GTT headroom, and that headroom is also wanted
 14 GiB more would cross earlyoom's 2 GiB tripwire. Make room in gufo's RAM prompt cache, 7.2 GiB then, with
 `--cache-ram-bytes` in the same `extra_args`; or try one longer session, or a smaller step such as 384 Ki.
 Then see what quality holds past the native length.
+
+What to test it with is still to be designed. Candidates raised (2026-12-10): a long agentic dev session in
+pi, watching whether and how much the work degrades as the context fills; scientific fulltext analysis tasks;
+or tasks designed for the purpose.
