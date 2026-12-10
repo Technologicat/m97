@@ -231,6 +231,12 @@ class Hub:
                 error = await services.start(service, lan=trusted.allowed)
             else:
                 error = await services.stop(service)
+            if service.container and not refusal:
+                # Before `action` is cleared, as for a unit below: podman's event of the change can come after
+                # the command has returned, and until it does, a stopped container would read as running.
+                now = await services.state(service)
+                if now != self.state[key]:
+                    self._on_container(service.container, now, None)
             if service.unit and not refusal:
                 # Before `action` is cleared: no event says a unit changed, and until this is read, the state
                 # would be computed from the unit's state before the action.

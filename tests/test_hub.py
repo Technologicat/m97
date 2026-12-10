@@ -391,6 +391,21 @@ def test_a_killed_unit_is_reported_without_an_exit_code(monkeypatch, tmp_path):
     assert "(signal)" in hub.error["raven-mcp"] and "exit code" not in hub.error["raven-mcp"]
 
 
+def test_a_stopped_container_reads_stopped_before_podman_s_event(monkeypatch, tmp_path):
+    async def nothing(*args, **kwargs):
+        return None
+
+    async def scenario():
+        hub = make_hub(monkeypatch, tmp_path, start=nothing, stop=nothing)
+        _set_running(hub, "openwebui")
+        # podman has removed the container, and its event of that has not reached the hub yet.
+        monkeypatch.setattr(hub_module.services, "stop", nothing)
+        monkeypatch.setattr(hub_module.services, "state", nothing)
+        return await hub.run_action("openwebui", "stop")
+
+    assert asyncio.run(scenario()) == ("stopped", ""), "the state waited for podman's event"
+
+
 def test_a_stopped_unit_reads_stopped_before_the_next_sample(monkeypatch, tmp_path):
     async def nothing(*args, **kwargs):
         return None
