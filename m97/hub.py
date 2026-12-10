@@ -215,6 +215,7 @@ class Hub:
         self.action[key], self.error[key] = verb, ""
         error = None
         try:
+            await self._wait_for_neighbours(key, verb)
             if verb == "start":
                 # On a trusted network the services serve the LAN; elsewhere they stay on this machine,
                 # whoever pressed the button.
@@ -238,6 +239,30 @@ class Hub:
         self.error[key] = error or ""
         if verb == "start" and error:
             self._crash[key] = error   # remembered like a crash: it will not be autostarted until it has run
+
+    async def _wait_for_neighbours(self, key, verb):
+        """Before starting a service, wait for the starts and restarts under way of those in its `after`; before
+        stopping one, for the stops under way of those naming it in theirs. A service not already being started
+        or stopped is not waited for, nor started or stopped: Start on Open WebUI with gufo stopped starts
+        Open WebUI alone.
+
+        The service counts as starting or stopping meanwhile, so its Start is disabled and a Stop cancels the wait.
+        """
+        # In a sequence of `_in_order`, the wait is over before the action begins, so this finds nothing.
+        if verb == "start":
+            others = [k for k in self.services[key].after
+                      if self.action[k] == "start" or k in self._restarting]
+            waiting = "waiting for {}"
+        else:
+            others = [k for k, service in self.services.items()
+                      if key in service.after and self.action[k] == "stop" and k not in self._restarting]
+            waiting = "waiting for {} to stop"
+        if not others:
+            return
+        self.note[key] = waiting.format(", ".join(self.services[k].title for k in others))
+        # Shielded: cancelling this wait must not cancel the actions it waits for.
+        await asyncio.gather(*(asyncio.shield(self._action_tasks[k]) for k in others), return_exceptions=True)
+        self.note[key] = ""
 
     # ----------------------------------------------------------------------------
     # Background tasks

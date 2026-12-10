@@ -505,6 +505,123 @@ def test_run_all_waits_for_the_sequence_and_reports_every_service(monkeypatch, t
 
 
 # --------------------------------------------------------------------------------
+# One service at a time, still in order
+
+def _keyed_gates(events):
+    """A start and a stop that log themselves with the service's key, and wait on a gate per service and verb."""
+    gates = {}
+
+    def gate(verb, key):
+        return gates.setdefault((verb, key), asyncio.Event())
+
+    async def start(service, *, lan):
+        events.append(f"start {service.key}")
+        try:
+            await gate("start", service.key).wait()
+        except asyncio.CancelledError:
+            events.append(f"start {service.key} cancelled")
+            raise
+        events.append(f"ready {service.key}")
+
+    async def stop(service):
+        events.append(f"stop {service.key}")
+        await gate("stop", service.key).wait()
+        events.append(f"stopped {service.key}")
+
+    return gate, start, stop
+
+
+async def _settle():
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+
+def test_a_start_waits_for_the_start_under_way_of_a_service_it_needs(monkeypatch, tmp_path):
+    events = []
+    gate, start, stop = _keyed_gates(events)
+
+    async def scenario():
+        hub = make_hub(monkeypatch, tmp_path, start=start, stop=stop)
+        hub.start_service("gufo")
+        await _settle()
+        assert hub.action["gufo"] == "start", "gufo is not starting, so this fixture cannot show a wait for it"
+        webui = hub.start_service("openwebui")
+        await _settle()
+        assert events == ["start gufo"], "Open WebUI started while gufo was still loading"
+        assert hub.status("openwebui") == "starting"
+        assert hub.note["openwebui"] == "waiting for gufo"
+        assert hub.start_service("openwebui") is None, "a second Start is refused during the wait"
+        gate("start", "gufo").set()
+        gate("start", "openwebui").set()
+        await asyncio.wait_for(webui, timeout=1.0)
+        return hub
+
+    hub = asyncio.run(scenario())
+    assert events == ["start gufo", "ready gufo", "start openwebui", "ready openwebui"]
+    assert hub.note["openwebui"] == ""
+
+
+def test_a_stop_during_the_wait_cancels_it_and_leaves_the_other_start_running(monkeypatch, tmp_path):
+    events = []
+    gate, start, stop = _keyed_gates(events)
+
+    async def scenario():
+        hub = make_hub(monkeypatch, tmp_path, start=start, stop=stop)
+        gufo = hub.start_service("gufo")
+        await _settle()
+        hub.start_service("openwebui")
+        await _settle()
+        assert hub.note["openwebui"] == "waiting for gufo", (
+            "Open WebUI is not waiting for gufo, so this fixture cannot tell a cancelled wait from no wait")
+        gate("stop", "openwebui").set()
+        await asyncio.wait_for(hub.stop_service("openwebui"), timeout=1.0)
+        gate("start", "gufo").set()
+        gate("start", "openwebui").set()   # a start of Open WebUI begun after all would now show in `events`
+        await asyncio.wait_for(gufo, timeout=1.0)
+        await _settle()
+        return hub
+
+    hub = asyncio.run(scenario())
+    assert events == ["start gufo", "stop openwebui", "stopped openwebui", "ready gufo"]
+    assert hub.action["openwebui"] is None and hub.note["openwebui"] == ""
+
+
+def test_a_start_does_not_wait_for_a_service_that_is_not_starting(monkeypatch, tmp_path):
+    events = []
+    start, stop = _logged_actions(events, load=0)
+
+    async def scenario():
+        hub = make_hub(monkeypatch, tmp_path, start=start, stop=stop)
+        await asyncio.wait_for(hub.start_service("openwebui"), timeout=1.0)
+
+    asyncio.run(scenario())
+    assert events == ["start openwebui", "ready openwebui"], "Start on Open WebUI starts it alone"
+
+
+def test_a_stop_waits_for_the_stop_under_way_of_a_service_that_needs_it(monkeypatch, tmp_path):
+    events = []
+    gate, start, stop = _keyed_gates(events)
+
+    async def scenario():
+        hub = make_hub(monkeypatch, tmp_path, start=start, stop=stop)
+        for key in ("gufo", "openwebui"):
+            _set_running(hub, key)
+        hub.stop_service("openwebui")
+        await _settle()
+        assert hub.action["openwebui"] == "stop", "Open WebUI is not stopping, so this fixture cannot show a wait"
+        gufo = hub.stop_service("gufo")
+        await _settle()
+        assert events == ["stop openwebui"], "gufo stopped while Open WebUI was still stopping"
+        assert hub.note["gufo"] == "waiting for Open WebUI to stop"
+        gate("stop", "openwebui").set()
+        gate("stop", "gufo").set()
+        await asyncio.wait_for(gufo, timeout=1.0)
+
+    asyncio.run(scenario())
+    assert events == ["stop openwebui", "stopped openwebui", "stop gufo", "stopped gufo"]
+
+
+# --------------------------------------------------------------------------------
 # What the services hold
 
 def test_a_container_cgroup_is_found_when_it_starts_and_dropped_when_it_stops(monkeypatch, tmp_path):
