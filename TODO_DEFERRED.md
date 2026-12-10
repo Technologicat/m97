@@ -16,14 +16,3 @@ than today, out of the ~16 GiB of GTT headroom, and that headroom is also wanted
 14 GiB more would cross earlyoom's 2 GiB tripwire. Make room in gufo's RAM prompt cache, 7.2 GiB then, with
 `--cache-ram-bytes` in the same `extra_args`; or try one longer session, or a smaller step such as 384 Ki.
 Then see what quality holds past the native length.
-
-## README screenshot with the Usage card
-
-*Cluster: docs · Cost: S · Gate: the 14-day window full, from 2026-12-04 · Filed: 2026-11-24*
-
-`docs/media/dashboard.png` predates the Usage card. Retake it once the card's 14 days are all counted: m97
-began counting on 2026-11-20, partway through the day, so the first window with no partial day at its start
-is the one shown from 2026-12-04. Taken as `CLAUDE.md` says under "Checking the page": two chats running,
-some history collected, a 1280 px viewport, full page, the hostname replaced.
-
-Decided with Juha when 0.3.0 was released (2026-11-24).
