@@ -6,6 +6,7 @@ import types
 from m97 import report
 from m97.access import Decision
 from m97.cli import main
+from m97.hub import Hub
 from m97.services import Service
 
 UTC = datetime.UTC
@@ -52,6 +53,8 @@ def make_hub(*, ready=True):
                                                    "gpu_other_s": 360.0, "gpu_other_wh": 9.6}},
     )
     hub.status = lambda key: "running" if hub.ready[key] else "stopped"
+    hub.note = {"gufo": "", "openwebui": ""}
+    hub.shown_note = lambda key: Hub.shown_note(hub, key)
     return hub
 
 
@@ -68,6 +71,15 @@ def test_snapshot_with_gufo_ready():
     assert payload["host"]["cpu_thread_pct"] == {"0": 3.0, "16": 74.0}
     assert payload["host"]["cpu_temp_c"] is None, "a missing sensor is null"
     assert "history" not in payload
+
+
+def test_a_service_note_is_the_one_the_page_shows():
+    hub = make_hub()
+    hub.state["gufo"] = "outside"
+    hub.note["openwebui"] = "waiting for gufo"
+    services = report.snapshot(hub)["services"]
+    assert services["openwebui"]["note"] == "waiting for gufo", "a note from an action under way"
+    assert services["gufo"]["note"] == "started outside m97", "a note from the state alone"
 
 
 def test_requests_newest_first_with_derived_speeds():

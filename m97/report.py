@@ -128,7 +128,7 @@ def snapshot(hub, *, history=False):
                            "status": hub.status(key),
                            "container": hub.state[key] if service.container else None,
                            "unit": hub.state[key] if service.unit else None,
-                           "note": services.state_note(service, hub.state[key]) or None,
+                           "note": hub.shown_note(key) or None,
                            "url": services.service_url(service, hub.scope[key]),
                            "scope": hub.scope[key],
                            "error": (hub.error[key] or hub.problem[key]) or None}

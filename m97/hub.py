@@ -138,6 +138,10 @@ class Hub:
         return services.derive_status(state=self.state[key], ready=self.ready[key], action=self.action[key],
                                       ready_known=self.ready_known[key])
 
+    def shown_note(self, key):
+        """The few words shown beside a service's status, such as "waiting for gufo"; or `""`."""
+        return self.note[key] or services.state_note(self.services[key], self.state[key])
+
     async def decision(self):
         """Whether the buttons are open, asking NetworkManager afresh; also updates `self.access`.
 

@@ -394,7 +394,7 @@ def build(hub):
                 badge.style(f"background: {background} !important; color: {foreground} !important")
                 spinner.visible = status in ("starting", "stopping")
                 service, where = hub.services[key], hub.scope[key]
-                detail.text = hub.note[key] or services.state_note(service, hub.state[key])
+                detail.text = hub.shown_note(key)
                 url = services.service_url(service, where) or ""
                 address.text = url
                 address.props(f'href="{url}"')
