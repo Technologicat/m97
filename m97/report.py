@@ -9,7 +9,7 @@ import datetime
 import socket
 import time
 
-from . import __version__, gufo, services, usage
+from . import __version__, gufo, services, traffic, usage
 
 __all__ = ["SCHEMA", "snapshot", "usage_report", "format_report"]
 
@@ -25,7 +25,7 @@ DECIMALS = {"ppt_w": 1, "cpu_temp_c": 0, "gpu_temp_c": 0, "gpu_busy_pct": 0, "gp
             "ram_kernel_gib": 1, "gib": 1,
             "gen_tps": 1, "tps": 1, "output_tps": 1, "decode_tps": 1, "prefill_tps": 0, "first_token_s": 2,
             "duration_s": 1, "thread_pct": 0, "fill": 3,   # fill: a fraction, so 3 decimals is the page's 0.1 %
-            "hours": 1, "wh": 0, "eta_s": 0}
+            "hours": 1, "wh": 0, "eta_s": 0, "bit_s": 0}
 
 
 def _round(value, key):
@@ -59,12 +59,20 @@ def _request(record):
 
 
 def _usage_hours(summaries):
-    """Usage summaries (`usage.day_summary`), summed, in hours and Wh as the page shows them."""
+    """Usage summaries (`usage.day_summary`), summed, in hours and Wh as the page shows them, and the bytes
+    each interface carried."""
     def total(key):
         return sum(s[key] for s in summaries)
     names = (*usage.CATEGORIES, "m97_off", "gpu_other")
+    carried = {}
+    for s in summaries:
+        for name, figures in s["traffic"].items():
+            sums = carried.setdefault(name, {"down_bytes": 0, "up_bytes": 0})
+            sums["down_bytes"] += figures["down_bytes"]
+            sums["up_bytes"] += figures["up_bytes"]
     return {**{f"{name}_h": _round(total(f"{name}_s") / 3600, "hours") for name in names},
-            **{f"{name}_wh": _round(total(f"{name}_wh"), "wh") for name in (*usage.CATEGORIES, "gpu_other")}}
+            **{f"{name}_wh": _round(total(f"{name}_wh"), "wh") for name in (*usage.CATEGORIES, "gpu_other")},
+            "traffic": dict(sorted(carried.items()))}
 
 
 def _usage_summaries(tally, days, now):
@@ -141,6 +149,9 @@ def snapshot(hub, *, history=False):
                      cpu_thread_pct={str(cpu): _round(pct, "thread_pct") for cpu, pct in
                                      (hub.latest.get("cpu_thread_pct") or {}).items()},
                      cpu_cores=hub.cpu_cores),
+        "interfaces": {name: {"up": i["up"], "wireless": i["wireless"], "ssid": hub.ssids.get(name),
+                              "down_bit_s": _round(i["down_bit_s"], "bit_s"), "up_bit_s": _round(i["up_bit_s"], "bit_s")}
+                       for name, i in sorted(hub.interfaces.items())},
         "requests": [_request(r) for r in reversed(hub.requests)],
         "memory": {"total_gib": _round(hub.latest.get("ram_total_gib"), "ram_total_gib"),
                    "available_gib": _round(hub.latest.get("ram_available_gib"), "ram_available_gib"),
@@ -174,10 +185,16 @@ def snapshot(hub, *, history=False):
     if history:
         now = time.monotonic()
         series = ("ppt_w", "gpu_busy_pct", "cpu_busy_pct", "gen_tps")
+        names = sorted({name for _, values in hub.history for name in values.get("traffic", {})})
         payload["history"] = {"interval_s": hub.interval,
                               "seconds_ago": [round(now - t, 1) for t, _ in hub.history],
                               **{name: [_round(values.get(name), name) for _, values in hub.history]
-                                 for name in series}}
+                                 for name in series},
+                              # Per interface, `None` where it was down.
+                              "traffic": {name: {f"{way}_bit_s": [_round(values.get("traffic", {}).get(name, (None, None))[i],
+                                                                         "bit_s") for _, values in hub.history]
+                                                 for i, way in enumerate(("down", "up"))}
+                                          for name in names}}
     return payload
 
 
@@ -251,6 +268,12 @@ def format_report(payload):
         lines[-1] += f"   {_fmt(memory['available_gib'], '.1f', ' GiB')} available"
         lines.append(" " * 12 + " · ".join(f"{part['title']} {part['gib']:.1f}" for part in memory["parts"]))
 
+    up = [(name, i) for name, i in (payload.get("interfaces") or {}).items() if i["up"]]   # an older m97 sends none
+    for n, (name, i) in enumerate(up):
+        ssid = f' "{i["ssid"]}"' if i.get("ssid") else ""
+        lines.append(f"{'network' if n == 0 else '':<12}{name}{ssid}   "
+                     f"↓ {traffic.format_rate(i['down_bit_s'])}   ↑ {traffic.format_rate(i['up_bit_s'])}")
+
     if "usage" in payload:   # from an m97 older than 0.3.0, there is none
         for label, hours in (("today", payload["usage"]["today"]), ("7 days", payload["usage"]["last_7_days"])):
             lines.append(f"{'usage' if label == 'today' else '':<12}{label + ':':<8}" + ", ".join(
@@ -258,6 +281,11 @@ def format_report(payload):
                 (("serving", "serving_h"), ("loaded idle", "idle_h"), ("loading", "loading_h"),
                  ("stopped", "stopped_h"), ("m97 off", "m97_off_h"))) +
                 f"; other GPU use {hours['gpu_other_h']:.1f} h")
+        for label, hours in (("today", payload["usage"]["today"]), ("7 days", payload["usage"]["last_7_days"])):
+            if hours.get("traffic"):   # an older m97 sends none
+                lines.append(f"{'traffic' if label == 'today' else '':<12}{label + ':':<8}" + ", ".join(
+                    f"{name} ↓ {traffic.format_bytes(t['down_bytes'])} ↑ {traffic.format_bytes(t['up_bytes'])}"
+                    for name, t in hours["traffic"].items()))
 
     for i, r in enumerate(payload["requests"][:5]):
         local = datetime.datetime.fromisoformat(r["time"].replace("Z", "+00:00")).astimezone()

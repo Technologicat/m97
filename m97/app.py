@@ -8,7 +8,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 from nicegui import app, ui
 
-from . import access, gufo, report, services, usage
+from . import access, gufo, report, services, traffic, usage
 
 __all__ = ["build"]
 
@@ -98,6 +98,31 @@ def _spark(name, color, *, max_value=None):
             "series": [{"name": name, "type": "line", "showSymbol": False, "data": [],
                         "lineStyle": {"width": 1.5, "color": color},
                         "areaStyle": {"color": color, "opacity": 0.15}}]}
+
+
+# The network card's sparklines, down in cyan and up in magenta: each has a scale of its own, so the two hues
+# keep one from being read on the other's scale. The scale never goes below `TRAFFIC_FLOOR` bits per second,
+# so that a trickle of background traffic draws as the trickle it is rather than filling the sparkline.
+TRAFFIC_DOWN = "#0f9fb5"
+TRAFFIC_UP = "#c2559b"
+TRAFFIC_FLOOR = 8_000   # 1 kB/s
+
+# The tooltip of a traffic sparkline: the rate with an SI prefix, as `traffic.format_rate` gives it.
+_RATE_FORMATTER = """v => {
+  if (v == null) return '–';
+  const p = ['', 'k', 'M', 'G', 'T']; let i = 0;
+  while (Math.abs(v) >= 999.5 && i < p.length - 1) { v /= 1000; i++; }
+  const d = (i === 0 || Math.abs(v) >= 99.95) ? 0 : (Math.abs(v) >= 9.995 ? 1 : 2);
+  return v.toFixed(d) + ' ' + p[i] + 'bit/s';
+}"""
+
+
+def _traffic_spark(name, color):
+    """A `_spark` for one direction of one interface's traffic, on a scale of its own."""
+    options = _spark(name, color)
+    options["yAxis"][":max"] = f"v => Math.max(v.max, {TRAFFIC_FLOOR})"
+    options["tooltip"][":valueFormatter"] = _RATE_FORMATTER
+    return options
 
 
 # The usage chart's stacks, bottom up: (key in the usage payload, legend, colour). Idle takes the generation
@@ -305,6 +330,15 @@ def build(hub):
                     gtt_label = ui.label().classes("text-sm mt-2")
                     gtt_bar = ui.linear_progress(show_value=False, color="secondary").props("rounded size=10px")
 
+                # One block per interface that is up, rebuilt when that set changes: its name and Wi-Fi network,
+                # then down and up, each a rate over a sparkline of its own, and the totals.
+                with ui.card().props("flat bordered"):
+                    ui.label("Network").classes("text-base font-medium")
+                    interfaces_box = ui.column().classes("w-full gap-3")
+                    interface_blocks = {}   # name -> (title, (down label, chart), (up label, chart), totals, tooltip)
+                    no_interfaces = ui.label("No network interface is up.").classes("text-sm opacity-70")
+                    traffic_totals = {}     # name -> (totals text, per-day text), refreshed once a minute
+
             # ---- Recent requests
             with ui.card().props("flat bordered").classes("w-full"):
                 ui.label("Recent requests").classes("text-base font-medium")
@@ -430,6 +464,7 @@ def build(hub):
                     for _ in hub.slots:
                         with ui.element("div").classes("h-3 flex-1 rounded") as bar:
                             session_bars.append((bar, ui.tooltip()))
+            refresh_interfaces()
             for (bar, tip), slot in zip(session_bars, hub.slots):
                 # A busy session's bar is filled as far as its context is: a request running away in a loop
                 # shows as a bar creeping across. While its prompt is prefilled, the part still to compute is
@@ -555,8 +590,62 @@ def build(hub):
             table.visible = bool(hub.requests)
             no_requests.visible = not hub.requests
 
+        def refresh_interfaces():
+            up = sorted(name for name, i in hub.interfaces.items() if i["up"])
+            if up != list(interface_blocks):
+                interfaces_box.clear()
+                interface_blocks.clear()
+                with interfaces_box:
+                    for name in up:
+                        with ui.column().classes("w-full gap-0"):
+                            title = ui.label().classes("text-sm font-medium")
+                            ways = []
+                            for way, arrow, color in (("down", "↓", TRAFFIC_DOWN), ("up", "↑", TRAFFIC_UP)):
+                                label = ui.label().classes("text-lg")
+                                chart = ui.echart(_traffic_spark(f"{arrow} {name}", color)).classes("w-full h-10")
+                                ways.append((label, chart))
+                            # The tooltip sits on a wrapper, so the faded text does not fade it too.
+                            with ui.element("div").classes("mt-1"):
+                                totals = ui.label().classes("text-sm opacity-70 whitespace-pre-line")
+                                tooltip = ui.tooltip().classes("text-sm whitespace-pre font-mono")
+                        interface_blocks[name] = (title, *ways, totals, tooltip)
+            no_interfaces.visible = not up
+            now = time.monotonic()
+            for name, (title, (down_label, down_chart), (up_label, up_chart), totals, tooltip) in interface_blocks.items():
+                maybe_ssid = hub.ssids.get(name)
+                title.text = f"{name} · {maybe_ssid}" if maybe_ssid else name
+                i = hub.interfaces[name]
+                down_label.text = f"↓ {traffic.format_rate(i['down_bit_s'])}"
+                up_label.text = f"↑ {traffic.format_rate(i['up_bit_s'])}"
+                for k, chart in enumerate((down_chart, up_chart)):
+                    chart.options["xAxis"]["min"] = -hub.settings["history"]["seconds"]
+                    chart.options["xAxis"]["max"] = 0
+                    chart.options["series"][0]["data"] = [
+                        [round(t - now, 1), values["traffic"][name][k]] for t, values in hub.history
+                        if values.get("traffic", {}).get(name, (None, None))[k] is not None]
+                    chart.update()
+                totals.text, tooltip.text = traffic_totals.get(name, ("", ""))
+
+        def refresh_traffic_totals(days):
+            """Today's and the 14 days' totals per interface, and each day's in the tooltip."""
+            traffic_totals.clear()
+            for name in {name for d in days for name in d["traffic"]}:
+                def carried(d, way, name=name):
+                    """The day's bytes one way, `None` for a day with no record of the interface."""
+                    return d["traffic"][name][f"{way}_bytes"] if name in d["traffic"] else None
+
+                def both(down, up):
+                    return f"↓ {traffic.format_bytes(down)} ↑ {traffic.format_bytes(up)}"
+                total = {way: sum(carried(d, way) or 0 for d in days) for way in ("down", "up")}
+                per_day = "\n".join(f"{datetime.date.fromisoformat(d['date']):%a %e}  "
+                                     f"↓ {traffic.format_bytes(carried(d, 'down')):>9}  "
+                                     f"↑ {traffic.format_bytes(carried(d, 'up')):>9}" for d in days)
+                traffic_totals[name] = (f"Today {both(carried(days[-1], 'down'), carried(days[-1], 'up'))}\n"
+                                        f"14 days {both(total['down'], total['up'])}", per_day)
+
         def refresh_usage():
             days = report.usage_report(hub.usage, days=14)["days"]
+            refresh_traffic_totals(days)
             usage_chart.options["xAxis"]["data"] = [
                 datetime.date.fromisoformat(d["date"]).strftime("%a %-d") for d in days]
             for series, (key, _, _) in zip(usage_chart.options["series"], USAGE_SERIES):

@@ -12,7 +12,13 @@ The rest of a day is time m97 did not see — the machine off or asleep, or m97 
 samples outside `serving` in which the GPU was busy, whatever was using it. Each category, and that counter,
 also sums the energy the socket drew over its samples.
 
-The tally is `{"YYYY-MM-DD": {"serving_s": …, "serving_wh": …, …}}`, by local date.
+The tally is `{"YYYY-MM-DD": {"serving_s": …, "serving_wh": …, …}}`, by local date. A day also holds the
+network traffic, under `"traffic"` (see `traffic`).
+
+The file holds the tally's days, and beside them, under `"counters"`, the network interfaces' byte counters
+as of the last sample the tally counted, with the boot they belong to. They are written together, so the
+counters always match the tally: when m97 restarts within the same boot, the difference between the saved
+counters and the current ones is exactly the traffic not yet counted.
 """
 
 import datetime
@@ -22,7 +28,7 @@ import os
 import pathlib
 
 __all__ = ["CATEGORIES", "GPU_OTHER_PCT", "MAX_INTERVAL_S",
-           "default_usage_path", "load_usage", "save_usage",
+           "default_usage_path", "load_usage", "load_counters", "save_usage",
            "category", "account",
            "day_length_s", "day_summary"]
 
@@ -44,19 +50,42 @@ def default_usage_path():
     return pathlib.Path(base, "m97", "usage.json")
 
 
-def load_usage(path):
-    """Read the tally. A missing file gives an empty one; so does an unreadable one, with a warning."""
+def _is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _read(path):
+    """The file's top-level table, or `None` with a warning if there is none to read."""
     path = pathlib.Path(path)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return {}
+        return None
     except (OSError, ValueError) as exc:
         logger.warning(f"{path}: unreadable, so the usage tally starts afresh: {exc}")
-        return {}
+        return None
     if not isinstance(data, dict):
         logger.warning(f"{path}: not a table of days, so the usage tally starts afresh")
+        return None
+    return data
+
+
+def _traffic(maybe_table):
+    """A day's `"traffic"` table as read from the file, with whatever is not a byte count dropped."""
+    if not isinstance(maybe_table, dict):
         return {}
+    traffic = {}
+    for name, figures in maybe_table.items():
+        if isinstance(figures, dict):
+            kept = {key: int(figures[key]) for key in ("down_bytes", "up_bytes") if _is_number(figures.get(key))}
+            if kept:
+                traffic[name] = {"down_bytes": 0, "up_bytes": 0, **kept}
+    return traffic
+
+
+def load_usage(path):
+    """Read the tally. A missing file gives an empty one; so does an unreadable one, with a warning."""
+    data = _read(path) or {}
     tally = {}
     for date, day in data.items():
         try:
@@ -64,18 +93,41 @@ def load_usage(path):
         except (TypeError, ValueError):
             continue
         if isinstance(day, dict):
-            tally[date] = {key: float(day[key]) for key in _KEYS
-                           if isinstance(day.get(key), (int, float)) and not isinstance(day.get(key), bool)}
+            tally[date] = {key: float(day[key]) for key in _KEYS if _is_number(day.get(key))}
+            if traffic := _traffic(day.get("traffic")):
+                tally[date]["traffic"] = traffic
     return tally
 
 
-def save_usage(path, tally):
-    """Write the tally atomically: a crash mid-write leaves the previous version."""
+def load_counters(path):
+    """The byte counters saved with the tally: `(boot ID, {interface: (down, up)})`, or `(None, {})`."""
+    data = _read(path) or {}
+    counters = data.get("counters")
+    if not isinstance(counters, dict) or not isinstance(counters.get("boot_id"), str):
+        return None, {}
+    interfaces = {}
+    for name, pair in (counters.get("interfaces") or {}).items():
+        if isinstance(pair, list) and len(pair) == 2 and all(_is_number(c) for c in pair):
+            interfaces[name] = (int(pair[0]), int(pair[1]))
+    return counters["boot_id"], interfaces
+
+
+def save_usage(path, tally, *, maybe_boot_id=None, counters=None):
+    """Write the tally atomically: a crash mid-write leaves the previous version.
+
+    With `maybe_boot_id`, also the interfaces' byte counters, `{interface: (down, up)}`, which `load_counters`
+    reads back.
+    """
     path = pathlib.Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".tmp")
-    rounded = {date: {key: round(value, 3) for key, value in day.items()} for date, day in sorted(tally.items())}
-    temporary.write_text(json.dumps(rounded, indent=1) + "\n", encoding="utf-8")
+    out = {}
+    if maybe_boot_id is not None:
+        out["counters"] = {"boot_id": maybe_boot_id,
+                           "interfaces": {name: list(pair) for name, pair in sorted((counters or {}).items())}}
+    for date, day in sorted(tally.items()):
+        out[date] = {key: value if key == "traffic" else round(value, 3) for key, value in day.items()}
+    temporary.write_text(json.dumps(out, indent=1) + "\n", encoding="utf-8")
     temporary.replace(path)
 
 
@@ -127,7 +179,8 @@ def day_length_s(date, *, tz=None):
 
 
 def day_summary(tally, date, *, now=None, tz=None):
-    """One day as `{"date", "<category>_s", "m97_off_s", "gpu_other_s", "<category>_wh", "gpu_other_wh"}`.
+    """One day as `{"date", "<category>_s", "m97_off_s", "gpu_other_s", "<category>_wh", "gpu_other_wh",
+    "traffic"}`, the last as in the tally, `{}` for a day with none.
 
     `m97_off_s` is the part of the day m97 did not count. For the day `now` falls on, that is the part so far,
     so today's figures add up to the time since midnight; `now` is an aware datetime, by default the present.
@@ -147,4 +200,5 @@ def day_summary(tally, date, *, now=None, tz=None):
     summary["m97_off_s"] = max(0.0, length - sum(summary[f"{name}_s"] for name in CATEGORIES))
     summary["gpu_other_s"] = day.get("gpu_other_s", 0.0)
     summary.update({f"{name}_wh": day.get(f"{name}_wh", 0.0) for name in (*CATEGORIES, "gpu_other")})
+    summary["traffic"] = {name: dict(figures) for name, figures in day.get("traffic", {}).items()}
     return summary

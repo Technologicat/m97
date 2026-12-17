@@ -46,11 +46,19 @@ def make_hub(*, ready=True):
                   {"time": datetime.datetime(2026, 11, 20, 9, 1, 0, tzinfo=UTC), "prompt_tokens": 17,
                    "cached_tokens": 0, "generated_tokens": 838, "duration_ms": 92861.3, "ttft_ms": 125.6,
                    "decode_tps": 40.4, "prefill_tps": 138.8, "finish": "stop"}],
-        history=[(now - 2.0, {"ppt_w": 20.0, "gpu_busy_pct": 3, "cpu_busy_pct": 1.0, "gen_tps": None}),
-                 (now - 1.0, {"ppt_w": 104.1, "gpu_busy_pct": 99, "cpu_busy_pct": 7.0, "gen_tps": 51.0})],
+        history=[(now - 2.0, {"ppt_w": 20.0, "gpu_busy_pct": 3, "cpu_busy_pct": 1.0, "gen_tps": None,
+                              "traffic": {"wlp1s0": (8000.4, 800.0)}}),
+                 (now - 1.0, {"ppt_w": 104.1, "gpu_busy_pct": 99, "cpu_busy_pct": 7.0, "gen_tps": 51.0,
+                              "traffic": {"wlp1s0": (1_234_567.8, 9_876.5), "enp2s0": (0.0, 0.0)}})],
         interval=1.0,
         usage={datetime.date.today().isoformat(): {"serving_s": 5400.0, "idle_s": 1800.0, "serving_wh": 120.4,
-                                                   "gpu_other_s": 360.0, "gpu_other_wh": 9.6}},
+                                                   "gpu_other_s": 360.0, "gpu_other_wh": 9.6,
+                                                   "traffic": {"wlp1s0": {"down_bytes": 1_280_000_000,
+                                                                          "up_bytes": 19_000_000}}}},
+        interfaces={"wlp1s0": {"up": True, "wireless": True, "down_bit_s": 1_234_567.8, "up_bit_s": 9_876.5},
+                    "enp2s0": {"up": True, "wireless": False, "down_bit_s": 0.0, "up_bit_s": 0.0},
+                    "enp3s0": {"up": False, "wireless": False, "down_bit_s": None, "up_bit_s": None}},
+        ssids={"wlp1s0": "Kotiverkko"},
     )
     hub.status = lambda key: "running" if hub.ready[key] else "stopped"
     hub.note = {"gufo": "", "openwebui": ""}
@@ -104,6 +112,27 @@ def test_history_only_on_request():
     assert history["interval_s"] == 1.0
     assert history["ppt_w"] == [20.0, 104.1]
     assert history["seconds_ago"][0] > history["seconds_ago"][1], "oldest first"
+    assert history["traffic"] == {"enp2s0": {"down_bit_s": [None, 0], "up_bit_s": [None, 0]},
+                                  "wlp1s0": {"down_bit_s": [8000, 1234568], "up_bit_s": [800, 9876]}}
+
+
+def test_interfaces_in_the_snapshot_and_the_report():
+    payload = report.snapshot(make_hub())
+    assert payload["interfaces"]["wlp1s0"] == {"up": True, "wireless": True, "ssid": "Kotiverkko",
+                                               "down_bit_s": 1234568, "up_bit_s": 9876}
+    assert payload["interfaces"]["enp3s0"]["up"] is False, "an interface that is down is listed too"
+    assert payload["interfaces"]["enp2s0"]["ssid"] is None
+    assert payload["usage"]["today"]["traffic"] == {"wlp1s0": {"down_bytes": 1_280_000_000, "up_bytes": 19_000_000}}
+    text = report.format_report(payload)
+    assert 'network     enp2s0   ↓ 0 bit/s   ↑ 0 bit/s' in text
+    assert '            wlp1s0 "Kotiverkko"   ↓ 1.23 Mbit/s   ↑ 9.88 kbit/s' in text
+    assert "enp3s0" not in text, "only what is up is shown"
+    assert "traffic     today:  wlp1s0 ↓ 1.28 GB ↑ 19.0 MB" in text
+    del payload["interfaces"]
+    for hours in payload["usage"].values():
+        del hours["traffic"]
+    text = report.format_report(payload)
+    assert "network     " not in text and "traffic" not in text, "an older m97 sends neither"
 
 
 def test_format_report():

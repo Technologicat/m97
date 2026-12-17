@@ -2,7 +2,7 @@
 
 A single set of background tasks keeps it current: the sensor sampler, gufo's HTTP endpoints (polled only
 while its container runs), gufo's log (for the recent requests), and podman's container events. The sampler
-also keeps the per-day usage tally (see `usage`), and watches the ports of the services run as systemd
+also keeps the per-day usage tally (see `usage`) and the network traffic (see `traffic`), and watches the ports of the services run as systemd
 units, asking systemd about a unit when its port opens or closes. Pages only
 read from it, so a second open tab costs a render, not a second round of sampling.
 """
@@ -17,7 +17,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import access, gufo, intent, sensors, services, usage
+from . import access, gufo, intent, sensors, services, traffic, usage
 
 __all__ = ["Hub"]
 
@@ -92,6 +92,18 @@ class Hub:
         self.usage = usage.load_usage(self._usage_path)
         self._usage_t = None          # monotonic time of the last sample counted
         self._usage_saved_t = time.monotonic()
+
+        # The network interfaces: the latest reading of each physical one, `{name: {"up", "wireless",
+        # "down_bit_s", "up_bit_s"}}`, and the Wi-Fi network each is on. The counters the tally has counted up
+        # to are taken from the file if they are from this boot, so that the traffic while m97 was down is
+        # counted at the first sample; from another boot they mean nothing, and counting starts afresh.
+        self.interfaces = {}
+        self.ssids = {}               # device -> SSID, kept current by `nmcli monitor`
+        self._boot_id = traffic.read_boot_id()
+        saved_boot_id, saved_counters = usage.load_counters(self._usage_path)
+        self._net_counters = (saved_counters if self._boot_id is not None and saved_boot_id == self._boot_id
+                              else None)   # {name: (down, up)}, or `None` before the first sample
+        self._net_t = None            # monotonic time of the last reading, `None` for one taken from the file
 
         self.props = None           # gufo's /props, read once each time it becomes ready
         self.slots = []             # parsed /slots
@@ -542,10 +554,14 @@ class Hub:
                 proc.kill()
                 await proc.wait()
 
+    async def _read_network(self):
+        await self.decision()
+        self.ssids = await asyncio.to_thread(traffic.wifi_ssids)
+
     async def _network_loop(self, *, retry=30.0):
-        """Keep `self.access` current: re-read the network whenever `nmcli monitor` reports a change."""
+        """Keep `self.access` and `self.ssids` current: re-read them whenever `nmcli monitor` reports a change."""
         while True:
-            await self.decision()
+            await self._read_network()
             try:
                 proc = await asyncio.create_subprocess_exec("nmcli", "monitor", stdout=asyncio.subprocess.PIPE,
                                                             stderr=asyncio.subprocess.DEVNULL)
@@ -557,7 +573,7 @@ class Hub:
                 async for _ in proc.stdout:
                     # A change arrives as a burst of lines (device, connection, connectivity); let it settle.
                     await asyncio.sleep(1.0)
-                    await self.decision()
+                    await self._read_network()
             finally:
                 if proc.returncode is None:
                     proc.kill()
@@ -606,11 +622,14 @@ class Hub:
             self._memory_t = now
             self.memory = await asyncio.to_thread(self._read_memory)
         self._remember(now)
+        self._count_traffic(now, await asyncio.to_thread(traffic.read_interfaces))
         self._count_usage(now)
         self.history.append((now, {"ppt_w": self.latest.get("ppt_w"),
                                    "gpu_busy_pct": self.latest.get("gpu_busy_pct"),
                                    "cpu_busy_pct": self.latest.get("cpu_busy_pct"),
-                                   "gen_tps": self.gen_tps}))
+                                   "gen_tps": self.gen_tps,
+                                   "traffic": {name: (i["down_bit_s"], i["up_bit_s"])
+                                               for name, i in self.interfaces.items() if i["up"]}}))
 
     def _read_memory(self):
         memory = {}
@@ -633,11 +652,29 @@ class Hub:
             self._save_usage()
             self._usage_saved_t = now
 
+    def _count_traffic(self, now, interfaces):
+        """Take a reading of the interfaces (`traffic.read_interfaces`): the rates since the last one, and the
+        traffic between the two added to today's tally."""
+        counters = {name: (i["down_bytes"], i["up_bytes"]) for name, i in interfaces.items()}
+        if self._net_counters is not None:
+            date = datetime.date.today().isoformat()
+            self.usage[date] = traffic.account(self.usage.get(date), traffic.deltas(self._net_counters, counters))
+        rates = (traffic.rates(self._net_counters, counters, now - self._net_t)
+                 if self._net_t is not None and self._net_counters is not None else {})
+        self.interfaces = {name: {"up": i["up"], "wireless": i["wireless"],
+                                  "down_bit_s": rates.get(name, (None, None))[0],
+                                  "up_bit_s": rates.get(name, (None, None))[1]}
+                           for name, i in interfaces.items()}
+        self._net_counters, self._net_t = counters, now
+
     def _save_usage(self):
         if not self.usage:
             return
         try:
-            usage.save_usage(self._usage_path, self.usage)
+            # Counters are saved only once there are some: an empty set saved under this boot would read back as
+            # every interface created since, and credit each one's whole count again.
+            usage.save_usage(self._usage_path, self.usage, counters=self._net_counters,
+                             maybe_boot_id=self._boot_id if self._net_counters is not None else None)
         except OSError as exc:
             logger.warning(f"{self._usage_path}: could not save the usage tally: {exc}")
 

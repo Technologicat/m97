@@ -187,6 +187,14 @@ switches between dark and light. From the top:
   - The page cache is hatched: it is files read recently, and most of it is given back when programs need it.
     `available` counts it as free, which is why it is larger than the free part.
   - Below, the GTT in use against the most the GPU may map.
+- **Network**: each network interface that is up, by name, and for Wi-Fi the network it is on.
+  - Down and up, each a rate over a graph of its own, so a slow upload still reads beside a fast download.
+    Rates are in bits per second, the unit link speeds come in; a graph's scale starts at 8 kbit/s, so
+    background chatter stays small.
+  - Below, today's and the 14 days' traffic in bytes (SI, so `GB`, not `GiB`); hover for each day's.
+  - Only interfaces backed by hardware count: Ethernet, Wi-Fi, a USB modem. Virtual ones, such as a
+    container's network, a bridge or a VPN tunnel, carry traffic that also crosses a physical interface,
+    and counting them would count it twice.
 - **Recent requests**: the finished chat requests, newest first: tokens in and out, the speeds, the time to
   the first token, the duration, and why it finished.
 - **Usage**: the last 14 days, as in [how the time is spent](#how-the-time-is-spent).
@@ -222,6 +230,11 @@ Hovering over a day gives each category's hours and energy, the day's total ener
 Days run from local midnight to midnight. The tally is kept in `~/.local/state/m97/usage.json`, saved once a
 minute and when m97 stops, so a restart of m97 continues the day.
 
+The same file holds each day's network traffic per interface, for the Network card. The kernel counts the
+bytes from boot, so traffic while m97 was down is counted too, when m97 comes back in the same boot; it goes
+to the day m97 came back. Across a reboot the kernel's count starts again, and the traffic between m97's last
+save and the shutdown is lost.
+
 ## The data as JSON
 
 Everything the page shows is also served as JSON, at `/api/status` on the same port, for scripts and for AI
@@ -233,7 +246,7 @@ curl -s "http://<server-name>:8097/api/status?history=1"  # plus the graphs' ser
 ```
 
 The per-day usage is at `/api/usage`, below. On a machine with m97 installed, `m97 report` prints the
-current state as text, with a line of usage for today and for the last 7 days:
+current state as text, with a line of usage and of traffic for today and for the last 7 days:
 
 ```bash
 m97 report                                   # this machine's m97
@@ -262,13 +275,17 @@ m97 report --json [--history]                # the JSON, unformatted
 - **`memory`**: `total_gib`, `available_gib`, and `parts`, the bar's parts in its order, each with `key`,
   `title` and `gib`; a service's part and `other` also have `gpu_gib` (its GTT) and `ram_gib`, and a
   service's `cache_gib`, its share of the page cache, which the `cache` part already counts.
+- **`interfaces`**: per physical network interface, whether it is `up`, whether it is `wireless`, the Wi-Fi
+  network's `ssid` (`null` for a wired one), and the rates `down_bit_s` and `up_bit_s`, in bits per second.
+  An interface that is down is listed too.
 - **`requests`**: the recent finished requests, newest first, with `output_tps` (the speed delivered,
   wall-clock from the first token) beside gufo's own `decode_tps`.
 - **`usage`**: `today` and `last_7_days`, in hours per category (`serving_h`, `idle_h`, `loading_h`,
-  `stopped_h`, `m97_off_h`, `gpu_other_h`) and energy in Wh (`serving_wh` …, `gpu_other_wh`), as at
-  [`/api/usage`](#usage-per-day).
+  `stopped_h`, `m97_off_h`, `gpu_other_h`), energy in Wh (`serving_wh` …, `gpu_other_wh`), and the network
+  `traffic`, per interface `down_bytes` and `up_bytes`, as at [`/api/usage`](#usage-per-day).
 - **`history`**, only when asked for: `interval_s`, `seconds_ago`, and the series `ppt_w`, `gpu_busy_pct`,
-  `cpu_busy_pct` and `gen_tps`, oldest first.
+  `cpu_busy_pct` and `gen_tps`, oldest first; and `traffic`, per interface the series `down_bit_s` and
+  `up_bit_s`, `null` where it was down.
 
 A value m97 does not have is `null`. **Numbers carry the decimals the page shows them with**, so a figure quoted
 from here is the one a person sees on the page.
@@ -316,6 +333,10 @@ request:
       {"key": "free", "title": "Free", "gib": 6.9}
     ]
   },
+  "interfaces": {
+    "enp1s0": {"up": false, "wireless": false, "ssid": null, "down_bit_s": 0, "up_bit_s": 0},
+    "wlp2s0": {"up": true, "wireless": true, "ssid": "home", "down_bit_s": 1234568, "up_bit_s": 9876}
+  },
   "requests": [
     {"time": "2026-11-20T13:04:09Z", "prompt_tokens": 17323, "generated_tokens": 2157,
      "output_tps": 30.4, "decode_tps": 31.6, "prefill_tps": 1336, "prompt_cached": false,
@@ -324,10 +345,10 @@ request:
   "usage": {
     "today": {"serving_h": 3.5, "idle_h": 4.5, "loading_h": 0.0, "stopped_h": 0.0, "m97_off_h": 8.7,
               "gpu_other_h": 0.0, "serving_wh": 224, "idle_wh": 30, "loading_wh": 0, "stopped_wh": 0,
-              "gpu_other_wh": 2},
+              "gpu_other_wh": 2, "traffic": {"wlp2s0": {"down_bytes": 1280000000, "up_bytes": 19000000}}},
     "last_7_days": {"serving_h": 15.0, "idle_h": 39.2, "loading_h": 0.1, "stopped_h": 0.0, "m97_off_h": 106.5,
                     "gpu_other_h": 0.1, "serving_wh": 935, "idle_wh": 250, "loading_wh": 1, "stopped_wh": 0,
-                    "gpu_other_wh": 5}
+                    "gpu_other_wh": 5, "traffic": {"wlp2s0": {"down_bytes": 9870000000, "up_bytes": 210000000}}}
   }
 }
 ```
@@ -342,12 +363,13 @@ curl -s "http://<server-name>:8097/api/usage?days=30"
 
 The payload is `{"schema": 1, "days": [...]}`, oldest day first and today last. Each day carries its
 `date` (local, ISO 8601) and the keys of `usage` above; a day m97 never saw is all `m97_off_h`. Hours have
-one decimal and Wh none, as on the page.
+one decimal and Wh none, as on the page; traffic is in whole bytes, and an interface with no traffic that
+day is left out.
 
 ```json
 {"date": "2026-11-20", "serving_h": 3.2, "idle_h": 5.1, "loading_h": 0.0, "stopped_h": 0.4,
  "m97_off_h": 6.3, "gpu_other_h": 0.0, "serving_wh": 251, "idle_wh": 97, "loading_wh": 0,
- "stopped_wh": 2, "gpu_other_wh": 0}
+ "stopped_wh": 2, "gpu_other_wh": 0, "traffic": {"wlp2s0": {"down_bytes": 1280000000, "up_bytes": 19000000}}}
 ```
 
 ## Configuration
@@ -528,6 +550,8 @@ Everything without root:
 - **gufo's HTTP endpoints**, only while its container runs: `/ready`, `/props`, `/slots` (which sessions are
   busy, and their live speed), `/metrics` (the total generation throughput).
 - **gufo's log**, for the recent requests: each finished chat request's token counts, speeds and timings.
+- **The network interfaces' byte counters** from `/proc/net/dev`, and their state from sysfs, once a sample.
+  The Wi-Fi network's name comes from NetworkManager, asked only when `nmcli monitor` reports a change.
 - **Its own samples, added up per day**, for the usage tally. Besides that, all m97 keeps on disk is which
   services should run, and the report of any that stopped by itself.
 - **Container state** from `podman events`, and **the network** from `nmcli monitor`, so m97 starts no

@@ -24,6 +24,7 @@ The package, `m97/`:
   `systemd-run --user`), start and stop, the podman event follower, where a service listens.
 - `gufo.py`: parsers for gufo's metrics, `/slots` and log lines, plus the derived speeds.
 - `sensors.py`: the sysfs and procfs sampler, and the CPU topology.
+- `traffic.py`: the network interfaces: their byte counters, the per-day traffic, and the Wi-Fi network's name.
 - `usage.py`: the per-day tally of how the time is spent: the category of a sample, the accounting, the file,
   and a day's summary with m97 off. The hub counts each sample; `report.usage_report` serves `/api/usage`.
 - `access.py`: the trusted-network and PIN rule. `intent.py`: which services should run, kept on disk.
