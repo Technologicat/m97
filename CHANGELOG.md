@@ -17,6 +17,10 @@ This project adheres to [semantic versioning](https://semver.org/). Dates are IS
   - Only hardware interfaces count: a container's network, a bridge or a VPN tunnel would count the same traffic twice.
   - The same figures in `/api/status` (`interfaces`, and `traffic` under `usage` and `history`), in `/api/usage`, and in `m97 report`.
 
+### Changed
+
+- **The cards are grouped by theme**, each group starting a row of its own: CPU, GPU, and power and temperatures; then memory and network; then the model and generation, above the recent requests.
+
 ## 0.4.0 — Quoth the Raven — 2026-12-10
 
 ### Added

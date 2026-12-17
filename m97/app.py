@@ -258,30 +258,10 @@ def build(hub):
                     lock_note = ui.label().classes("text-sm opacity-70")
                     pin_input = ui.input("PIN", password=True).props("dense outlined").classes("w-32")
 
-            # ---- Model, speed, power, load, memory
-            with ui.grid(columns="repeat(auto-fit, minmax(17rem, 1fr))").classes("w-full gap-4"):
-                with ui.card().props("flat bordered"):
-                    ui.label("Model").classes("text-base font-medium")
-                    model_label = ui.label().classes("text-xl")
-                    model_detail = ui.label().classes("text-sm opacity-70")
-                    sessions_row = ui.row().classes("w-full gap-1 mt-2")
-                    session_bars = []   # (bar, tooltip) per session, rebuilt when the count changes
-                    sessions_label = ui.label().classes("text-sm opacity-70")
-
-                with ui.card().props("flat bordered"):
-                    ui.label("Generation").classes("text-base font-medium")
-                    speed_label = ui.label().classes("text-xl")
-                    speed_chart = ui.echart(_spark("tok/s", "#7c6cf0")).classes("w-full h-16")
-                    live_label = ui.label().classes("text-sm")
-                    prefill_label = ui.label().classes("text-sm")
-                    last_label = ui.label().classes("text-sm opacity-70")
-
-                with ui.card().props("flat bordered"):
-                    ui.label("Power and temperatures").classes("text-base font-medium")
-                    power_label = ui.label().classes("text-xl")
-                    power_chart = ui.echart(_spark("W", "#e8833a")).classes("w-full h-16")
-                    temp_label = ui.label().classes("text-sm opacity-70")
-
+            # One grid per theme, so that each starts a row of its own at any width; auto-fill rather than
+            # auto-fit, so that a grid of two cards keeps the columns of one of three and the cards line up.
+            # ---- Load and power
+            with ui.grid(columns="repeat(auto-fill, minmax(17rem, 1fr))").classes("w-full gap-4"):
                 # CPU and GPU start alike, a readout over a load sparkline of the same height and scale, so the
                 # two sparklines sit level across the row and the same height means the same load in both.
                 with ui.card().props("flat bordered"):
@@ -309,6 +289,14 @@ def build(hub):
                     gpu_chart = ui.echart(_spark("GPU %", "#2f9e72", max_value=100)).classes("w-full h-16")
                     gpu_label = ui.label().classes("text-sm opacity-70 mt-auto")
 
+                with ui.card().props("flat bordered"):
+                    ui.label("Power and temperatures").classes("text-base font-medium")
+                    power_label = ui.label().classes("text-xl")
+                    power_chart = ui.echart(_spark("W", "#e8833a")).classes("w-full h-16")
+                    temp_label = ui.label().classes("text-sm opacity-70")
+
+            # ---- Memory and network
+            with ui.grid(columns="repeat(auto-fill, minmax(17rem, 1fr))").classes("w-full gap-4"):
                 with ui.card().props("flat bordered"):
                     ui.label("Memory").classes("text-base font-medium")
                     ram_label = ui.label().classes("text-sm")
@@ -338,6 +326,24 @@ def build(hub):
                     interface_blocks = {}   # name -> (title, (down label, chart), (up label, chart), totals, tooltip)
                     no_interfaces = ui.label("No network interface is up.").classes("text-sm opacity-70")
                     traffic_totals = {}     # name -> (totals text, per-day text), refreshed once a minute
+
+            # ---- Model and generation
+            with ui.grid(columns="repeat(auto-fill, minmax(17rem, 1fr))").classes("w-full gap-4"):
+                with ui.card().props("flat bordered"):
+                    ui.label("Model").classes("text-base font-medium")
+                    model_label = ui.label().classes("text-xl")
+                    model_detail = ui.label().classes("text-sm opacity-70")
+                    sessions_row = ui.row().classes("w-full gap-1 mt-2")
+                    session_bars = []   # (bar, tooltip) per session, rebuilt when the count changes
+                    sessions_label = ui.label().classes("text-sm opacity-70")
+
+                with ui.card().props("flat bordered"):
+                    ui.label("Generation").classes("text-base font-medium")
+                    speed_label = ui.label().classes("text-xl")
+                    speed_chart = ui.echart(_spark("tok/s", "#7c6cf0")).classes("w-full h-16")
+                    live_label = ui.label().classes("text-sm")
+                    prefill_label = ui.label().classes("text-sm")
+                    last_label = ui.label().classes("text-sm opacity-70")
 
             # ---- Recent requests
             with ui.card().props("flat bordered").classes("w-full"):

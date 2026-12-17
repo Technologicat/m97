@@ -164,21 +164,11 @@ switches between dark and light. From the top:
   - When a service fails to start, or stops by itself, the reason is shown under it, with its last log
     lines one click away.
   - Off the trusted networks, a PIN field, if a PIN is set.
-- **Model**: the model gufo serves, its context per session, and gufo's version.
-  - A bar per session, filled as far as its context is. While a prompt is prefilled, the part still to
-    compute is a darker purple, and the computed part creeps across it. Hovering over a bar gives that session's speed
-    and token counts.
-  - How many sessions are busy, how many requests are waiting for one, and how full the fullest context is.
-- **Generation**: tokens per second across all sessions, with its graph; while requests run, the speed of
-  each; while a prompt is prefilled, the prefill's speed, how far it has got, and the time left; and the last
-  finished request's speeds.
-  - The prefill speed is averaged over the prefill so far, since gufo reports its progress a chunk of 4,096
-    tokens at a time. It shows from the first chunk on.
-- **Power and temperatures**: the socket power, CPU and GPU together, with its graph, and the CPU and GPU
-  temperatures.
 - **CPU**: the load, with its graph, and a bar per thread, grouped by physical core: a column per core, its
   threads one above the other, 16 columns to a row; the busiest thread, and the load average.
 - **GPU**: the load, with its graph, and the clock.
+- **Power and temperatures**: the socket power, CPU and GPU together, with its graph, and the CPU and GPU
+  temperatures.
 - **Memory**: how full the RAM is, and what holds it.
   - The bar splits the RAM into parts: each service, other programs, largest first, then the kernel, the page
     cache, and the free rest. Hover over a part for its size and what it is; the legend names them all.
@@ -195,6 +185,16 @@ switches between dark and light. From the top:
   - Only interfaces backed by hardware count: Ethernet, Wi-Fi, a USB modem. Virtual ones, such as a
     container's network, a bridge or a VPN tunnel, carry traffic that also crosses a physical interface,
     and counting them would count it twice.
+- **Model**: the model gufo serves, its context per session, and gufo's version.
+  - A bar per session, filled as far as its context is. While a prompt is prefilled, the part still to
+    compute is a darker purple, and the computed part creeps across it. Hovering over a bar gives that session's speed
+    and token counts.
+  - How many sessions are busy, how many requests are waiting for one, and how full the fullest context is.
+- **Generation**: tokens per second across all sessions, with its graph; while requests run, the speed of
+  each; while a prompt is prefilled, the prefill's speed, how far it has got, and the time left; and the last
+  finished request's speeds.
+  - The prefill speed is averaged over the prefill so far, since gufo reports its progress a chunk of 4,096
+    tokens at a time. It shows from the first chunk on.
 - **Recent requests**: the finished chat requests, newest first: tokens in and out, the speeds, the time to
   the first token, the duration, and why it finished.
 - **Usage**: the last 14 days, as in [how the time is spent](#how-the-time-is-spent).
