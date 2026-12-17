@@ -2,6 +2,16 @@
 
 <!-- New items go below this line. -->
 
+## Retake the README screenshot and release 0.4.1, once the traffic chart has two weeks of data
+
+*Cluster: release · Cost: S · Gate: 2026-12-31, the first day the 14-day traffic chart is full · Filed: 2026-12-17*
+
+Traffic counting began on 2026-12-17, partway through the day, so the chart's 14 days are all counted days
+from 2026-12-31 on. Then retake `docs/media/dashboard.png` as CLAUDE.md describes (two chats running,
+history collected, 1280 px wide, full page, the hostname replaced with `ai-server`), so that it shows the
+Network card, the regrouped cards and the traffic chart; and release 0.4.1 with the `release` skill. The
+changelog's 0.4.1 entries are already written.
+
 ## Try YaRN for contexts above Flash-Next's native 262,144
 
 *Cluster: gufo tuning · Cost: S · Gate: a quiet window on the AI server, end of week 49 or week 50 · Filed: 2026-11-30*
