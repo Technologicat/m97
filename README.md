@@ -17,6 +17,8 @@ model web search and page fetch.
 
 For my stance on AI contributions, see the [collaboration guidelines](https://github.com/Technologicat/substrate-independent/blob/main/collaboration.md).
 
+We use [semantic versioning](https://semver.org/).
+
 ## Contents
 
 - [Requirements](#requirements)
