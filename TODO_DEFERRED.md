@@ -20,3 +20,7 @@ Then see what quality holds past the native length.
 What to test it with is still to be designed. Candidates raised (2026-12-10): a long agentic dev session in
 pi, watching whether and how much the work degrades as the context fills; scientific fulltext analysis tasks;
 or tasks designed for the purpose.
+
+## Declined
+
+- **vnstat for the network tally.** m97 counts traffic itself from `/proc/net/dev`, which keeps the dependencies minimal. Its handling of counter resets and 32-bit wraparound is a line each now that the kernel's counters are 64-bit, and the gap while m97 is down is recovered within a boot from the counters saved beside the tally. Its one real gain, counting while m97 is down, matters little with m97 running as an always-on service. (Declined 2026-12-17.)
