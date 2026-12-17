@@ -107,14 +107,20 @@ TRAFFIC_DOWN = "#0f9fb5"
 TRAFFIC_UP = "#c2559b"
 TRAFFIC_FLOOR = 8_000   # 1 kB/s
 
-# The tooltip of a traffic sparkline: the rate with an SI prefix, as `traffic.format_rate` gives it.
-_RATE_FORMATTER = """v => {
+
+def _si_js(unit):
+    """A JavaScript function giving a number with an SI prefix and `unit`, as `traffic.format_rate` and
+    `traffic.format_bytes` do: three significant digits, `–` for none."""
+    return f"""v => {{
   if (v == null) return '–';
   const p = ['', 'k', 'M', 'G', 'T']; let i = 0;
-  while (Math.abs(v) >= 999.5 && i < p.length - 1) { v /= 1000; i++; }
+  while (Math.abs(v) >= 999.5 && i < p.length - 1) {{ v /= 1000; i++; }}
   const d = (i === 0 || Math.abs(v) >= 99.95) ? 0 : (Math.abs(v) >= 9.995 ? 1 : 2);
-  return v.toFixed(d) + ' ' + p[i] + 'bit/s';
-}"""
+  return v.toFixed(d) + ' ' + p[i] + '{unit}';
+}}"""
+
+
+_RATE_FORMATTER = _si_js("bit/s")   # the tooltip of a traffic sparkline
 
 
 def _traffic_spark(name, color):
@@ -123,6 +129,37 @@ def _traffic_spark(name, color):
     options["yAxis"][":max"] = f"v => Math.max(v.max, {TRAFFIC_FLOOR})"
     options["tooltip"][":valueFormatter"] = _RATE_FORMATTER
     return options
+
+
+# The traffic chart's stacks, one per interface, in shades of the direction's colour, light and dark
+# alternating so that neighbours in a stack stay apart.
+TRAFFIC_SHADES = {"down": (TRAFFIC_DOWN, "#7fd6e4", "#0a6878", "#b5e9f1"),
+                  "up": (TRAFFIC_UP, "#e7a3cd", "#86346a", "#f3cfe5")}
+
+# Hover text for a day: each interface's bytes, and with more than one, their total. A day with no record of
+# an interface (before m97 counted traffic, or with it unplugged) has no bar and reads `–`.
+_TRAFFIC_TOOLTIP = f"""params => {{
+  const si = {_si_js("B")};
+  let s = params[0].axisValueLabel + '<br>', total = 0;
+  for (const p of params) {{ s += p.marker + p.seriesName + ': ' + si(p.value) + '<br>'; total += p.value || 0; }}
+  if (params.length > 1) s += 'Total: ' + si(total);
+  return s;
+}}"""
+
+
+def _traffic_chart():
+    """ECharts options for one direction of the traffic card: a bar per day, interfaces stacked. The series are
+    filled in as the interfaces are known."""
+    axis = {"color": "#888"}
+    return {"animation": False,
+            "grid": {"left": 64, "right": 8, "top": 28, "bottom": 24},
+            "legend": {"top": 0, "textStyle": axis, "itemWidth": 12, "itemHeight": 12},
+            "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}, ":formatter": _TRAFFIC_TOOLTIP},
+            "xAxis": {"type": "category", "data": [], "axisLabel": axis},
+            "yAxis": {"type": "value", "min": 0,
+                      "axisLabel": dict(axis, **{":formatter": _si_js("B")}),
+                      "splitLine": {"lineStyle": {"color": "rgba(128,128,128,.2)"}}},
+            "series": []}
 
 
 # The usage chart's stacks, bottom up: (key in the usage payload, legend, colour). Idle takes the generation
@@ -380,6 +417,15 @@ def build(hub):
                                     ui.label(maybe_note).classes("text-xs opacity-70")
                 ui.label("m97 off: time m97 did not see, with the machine off or asleep, or m97 not running."
                          ).classes("text-xs opacity-70")
+
+            # ---- Network traffic
+            # Down and up each on a chart of its own, since one scale for both would flatten the upload.
+            with ui.card().props("flat bordered").classes("w-full"):
+                ui.label("Network traffic, last 14 days").classes("text-base font-medium")
+                traffic_charts = {}   # "down" / "up" -> chart
+                for way, title in (("down", "↓ Down"), ("up", "↑ Up")):
+                    ui.label(title).classes("text-sm font-medium mt-2")
+                    traffic_charts[way] = ui.echart(_traffic_chart()).classes("w-full h-48")
 
         async def may_act():
             """Whether a button press may act; off the trusted networks, checks the PIN, telling the viewer if not."""
@@ -649,9 +695,23 @@ def build(hub):
                 traffic_totals[name] = (f"Today {both(carried(days[-1], 'down'), carried(days[-1], 'up'))}\n"
                                         f"14 days {both(total['down'], total['up'])}", per_day)
 
+        def refresh_traffic_chart(days):
+            names = sorted({name for d in days for name in d["traffic"]})
+            labels = [datetime.date.fromisoformat(d["date"]).strftime("%a %-d") for d in days]
+            for way, chart in traffic_charts.items():
+                shades = TRAFFIC_SHADES[way]
+                chart.options["xAxis"]["data"] = labels
+                chart.options["series"] = [
+                    {"name": name, "type": "bar", "stack": way, "barMaxWidth": 28,
+                     "itemStyle": {"color": shades[k % len(shades)]},
+                     "data": [d["traffic"][name][f"{way}_bytes"] if name in d["traffic"] else None for d in days]}
+                    for k, name in enumerate(names)]
+                chart.update()
+
         def refresh_usage():
             days = report.usage_report(hub.usage, days=14)["days"]
             refresh_traffic_totals(days)
+            refresh_traffic_chart(days)
             usage_chart.options["xAxis"]["data"] = [
                 datetime.date.fromisoformat(d["date"]).strftime("%a %-d") for d in days]
             for series, (key, _, _) in zip(usage_chart.options["series"], USAGE_SERIES):

@@ -13,6 +13,7 @@ This project adheres to [semantic versioning](https://semver.org/). Dates are IS
 - **A Network card**: each network interface that is up, with its Wi-Fi network's name, and its traffic down and up.
   - Each direction has a rate in bits per second over a graph of its own scale, so a slow upload still reads beside a fast download.
   - Today's and the last 14 days' traffic below, with each day's on hover. Kept per day in `usage.json`, beside the usage tally.
+  - At the bottom of the page, the last 14 days as bars, down and up each on a chart of its own, interfaces stacked.
   - Traffic while m97 was down is counted too, if the machine was not rebooted meanwhile.
   - Only hardware interfaces count: a container's network, a bridge or a VPN tunnel would count the same traffic twice.
   - The same figures in `/api/status` (`interfaces`, and `traffic` under `usage` and `history`), in `/api/usage`, and in `m97 report`.

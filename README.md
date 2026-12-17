@@ -198,6 +198,8 @@ switches between dark and light. From the top:
 - **Recent requests**: the finished chat requests, newest first: tokens in and out, the speeds, the time to
   the first token, the duration, and why it finished.
 - **Usage**: the last 14 days, as in [how the time is spent](#how-the-time-is-spent).
+- **Network traffic**: the last 14 days, bytes per day, down and up each on a chart of its own scale, the
+  interfaces stacked. Hover over a day for each interface's bytes and their total.
 
 **Open WebUI has accounts of its own.** The first account created on it becomes its administrator, and
 sign-up then closes: so create yours before telling anyone else the address. To let the others in:
