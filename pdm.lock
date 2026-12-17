@@ -5,7 +5,7 @@
 groups = ["default", "dev"]
 strategy = ["inherit_metadata"]
 lock_version = "4.5.1"
-content_hash = "sha256:91efd49250dcf8b7355a5b6d7e193359e169165f13090d91e64803839ebb92fe"
+content_hash = "sha256:bc850b864c07bb0b2e1230263376119a20ed8c02b764444bcf1264a2ec434a68"
 
 [[metadata.targets]]
 requires_python = ">=3.11"
@@ -1875,6 +1875,20 @@ dependencies = [
 files = [
     {file = "simple_websocket-1.1.0-py3-none-any.whl", hash = "sha256:4af6069630a38ed6c561010f0e11a5bc0d4ca569b36306eb257cd9a192497c8c"},
     {file = "simple_websocket-1.1.0.tar.gz", hash = "sha256:7939234e7aa067c534abdab3a9ed933ec9ce4691b0713c78acb195560aa52ae4"},
+]
+
+[[package]]
+name = "spiritlevel"
+version = "0.2.0"
+requires_python = ">=3.10"
+summary = "Checks that a repository's docs and code still agree with each other."
+groups = ["dev"]
+dependencies = [
+    "tomli>=1.1; python_version < \"3.11\"",
+]
+files = [
+    {file = "spiritlevel-0.2.0-py3-none-any.whl", hash = "sha256:a37db454e0841a6fae5b2fa621573ea24c9c3745bc8d31e331cd4d2c8382d55d"},
+    {file = "spiritlevel-0.2.0.tar.gz", hash = "sha256:9db580314564524aeb1e809fab04621c64a9331c348cd1f99a0da9e4afbf5645"},
 ]
 
 [[package]]

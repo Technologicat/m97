@@ -42,6 +42,8 @@ pdm run python scripts/check_lint_canary.py
 flake8 --config ~/.config/flake8 m97 tests
 ```
 
+**The test suite checks the docs** (`tests/test_docs.py`, with `spiritlevel`): every tracked Markdown file's links and tables of contents must resolve. So a push touching only Markdown can fail CI, and is worth watching.
+
 CI is Linux and CPython only (3.11–3.15): m97 reads amdgpu sysfs, runs podman and asks NetworkManager, so
 macOS, Windows and PyPy have nothing to test. No CI step reads Markdown, so a docs-only push needs no
 watch.
