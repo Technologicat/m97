@@ -1,23 +1,24 @@
 # m97
 
+Web dashboard and control panel for a [gufo](https://github.com/gufo-org/gufo) LLM server on AMD Strix Halo
+
 ![CI status](https://img.shields.io/github/actions/workflow/status/Technologicat/m97/ci.yml?branch=main)
 [![codecov](https://codecov.io/gh/Technologicat/m97/branch/main/graph/badge.svg)](https://codecov.io/gh/Technologicat/m97)
 ![version on PyPI](https://img.shields.io/pypi/v/m97)
 ![supported Python versions](https://img.shields.io/pypi/pyversions/m97)
 ![license](https://img.shields.io/github/license/Technologicat/m97)
 
-A web dashboard and control panel for a [gufo](https://github.com/gufo-org/gufo) LLM server on AMD Strix
-Halo: what the machine and the model are doing — power, temperatures, memory, GPU and CPU load, generation
-speed, recent requests, how the machine's time is spent day by day — and buttons to start and stop gufo and [Open WebUI](https://github.com/open-webui/open-webui),
+It shows what the machine and the model are doing — power, temperatures, memory, GPU and CPU load, generation
+speed, recent requests, how the machine's time is spent day by day — and has buttons to start and stop gufo and [Open WebUI](https://github.com/open-webui/open-webui),
 for the people in the household who never open a shell. Optionally, it runs
 [Raven](https://github.com/Technologicat/raven)'s server and its MCP server too, which give Open WebUI's
 model web search and page fetch.
 
 ![The m97 dashboard while gufo serves two chat requests](https://raw.githubusercontent.com/Technologicat/m97/main/docs/media/dashboard.png)
 
-For my stance on AI contributions, see the [collaboration guidelines](https://github.com/Technologicat/substrate-independent/blob/main/collaboration.md).
-
 We use [semantic versioning](https://semver.org/).
+
+For my stance on AI contributions, see the [collaboration guidelines](https://github.com/Technologicat/substrate-independent/blob/main/collaboration.md).
 
 ## Contents
 
