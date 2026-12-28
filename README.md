@@ -475,6 +475,10 @@ extra_args = ["--config", "raven.server.config_web_only"]
 Integrations, as an MCP server (Streamable HTTP) at `http://127.0.0.1:8130/mcp`. Open WebUI runs on the host's network, so the loopback
 address reaches raven-mcp wherever it listens.
 
+Adding the server does not yet offer its tools to the model. Switch them on for a chat in its tools menu,
+or for every new chat as the model's default: Admin Panel › Settings › Models, edit the model, and tick
+raven-mcp under Tools.
+
 A fuller file, with a key or more from every table. Its mounts are for
 [grimoire](https://github.com/Technologicat/grimoire), which gives Open WebUI's model the definitions of your
 own terms from a folder of Markdown files:
