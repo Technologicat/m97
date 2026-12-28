@@ -2,6 +2,27 @@
 
 <!-- New items go below this line. -->
 
+## Start Raven-server after gufo has loaded its model
+
+*Cluster: services · Cost: S · Gate: one autostart with Raven's new driver log first, to confirm the cause · Filed: 2026-12-29*
+
+Raven-server's websearch failed to start Chrome at 7 of 8 autostarts on the AI server between 2026-12-19 and
+12-28. Each attempt gave up after 78–112 s and fell back to Firefox, so raven-mcp came up 1.5–2 minutes
+late. Each time, gufo began loading its model in the same second. Restarted from m97 with gufo loaded and
+idle (2026-12-29), Chrome started in under a second, as it does from a shell. So contention with the model
+load is the likely cause, not yet confirmed.
+
+**The fix is one line in `services.raven_server_service`: `after=("gufo",)`**, as Open WebUI has, plus a clause
+in `Hub._start_in_order`'s docstring and a test. `after` only orders the starts: a gufo that fails to start
+does not keep Raven-server from starting (`_in_order` gathers with `return_exceptions=True`). Juha's
+suggested direction (2026-12-29): the other services wait while gufo loads.
+
+**Why the gate:** Raven now logs why Chrome failed to start (Raven `416e997d`). With the fix in place, Chrome
+probably stops failing, and that log never shows the reason. So read it at one autostart first:
+`journalctl --user -u m97-raven-server | grep "Chrome unavailable"`.
+
+Discovered while checking raven-mcp's tools in Open WebUI (2026-12-29).
+
 ## Retake the README screenshot and release 0.4.1, once the traffic chart has two weeks of data
 
 *Cluster: release · Cost: S · Gate: 2026-12-31, the first day the 14-day traffic chart is full · Filed: 2026-12-17*
