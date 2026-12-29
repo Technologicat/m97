@@ -2,15 +2,17 @@
 
 <!-- New items go below this line. -->
 
-## Retake the README screenshot and release 0.4.1, once the traffic chart has two weeks of data
+## Retake the README screenshot, once the traffic chart has two representative weeks
 
-*Cluster: release · Cost: S · Gate: 2026-12-31, the first day the 14-day traffic chart is full · Filed: 2026-12-17*
+*Cluster: release · Cost: S · Gate: two weeks of ordinary use of the AI server, likely the second half of January 2027 · Filed: 2026-12-17*
 
-Traffic counting began on 2026-12-17, partway through the day, so the chart's 14 days are all counted days
-from 2026-12-31 on. Then retake `docs/media/dashboard.png` as CLAUDE.md describes (two chats running,
-history collected, 1280 px wide, full page, the hostname replaced with `ai-server`), so that it shows the
-Network card, the regrouped cards and the traffic chart; and release 0.4.1 with the `release` skill. The
-changelog's 0.4.1 entries are already written.
+Retake `docs/media/dashboard.png` as CLAUDE.md describes (two chats running, history collected, 1280 px
+wide, full page, the hostname replaced with `ai-server`), so that it shows the Network card, the regrouped
+cards and the traffic chart. 0.5.0 went out with the old screenshot, so its PyPI page shows the page
+without them; the README on GitHub updates with the commit.
+
+The chart wants two weeks of ordinary use: the second half of December 2026 was mostly holiday, with the
+machine little used (Juha, 2026-12-29).
 
 ## Try YaRN for contexts above Flash-Next's native 262,144
 
