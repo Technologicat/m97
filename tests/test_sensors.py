@@ -2,8 +2,8 @@ import pathlib
 
 import pytest
 
-from m97.sensors import (cgroup_memory, cpu_cores, make_sampler, parse_drm_fdinfo, parse_flat_keyed, parse_meminfo,
-                         parse_proc_stat)
+from m97.sensors import (cgroup_memory, cpu_cores, io_pressure, make_sampler, parse_drm_fdinfo, parse_flat_keyed,
+                         parse_meminfo, parse_pressure, parse_proc_stat)
 
 STAT_1 = "cpu  100 0 50 800 50 0 0 0 0 0\ncpu0 1 2 3 4 5 6 7 8 9 10\n"
 STAT_2 = "cpu  160 0 70 900 70 0 0 0 0 0\n"   # +80 busy of +200 total
@@ -175,3 +175,26 @@ def test_cgroup_memory_sums_each_gpu_client_once(tmp_path):
 
 def test_cgroup_memory_of_a_gone_cgroup_is_none(tmp_path):
     assert cgroup_memory("/user.slice/gone.service", root=tmp_path) is None
+
+
+PRESSURE = ("some avg10=86.62 avg60=46.77 avg300=12.03 total=112081379\n"
+            "full avg10=85.10 avg60=45.90 avg300=11.80 total=110479175\n")
+
+
+def test_parse_pressure_reads_some_avg10():
+    assert parse_pressure(PRESSURE) == 86.62
+
+
+def test_parse_pressure_without_a_some_line_is_none():
+    assert parse_pressure("full avg10=1.00 avg60=0.00 avg300=0.00 total=1\n") is None
+    assert parse_pressure("") is None
+
+
+def test_io_pressure_reads_the_kernel_file(tmp_path):
+    (tmp_path / "proc" / "pressure").mkdir(parents=True)
+    (tmp_path / "proc" / "pressure" / "io").write_text(PRESSURE)
+    assert io_pressure(root=tmp_path) == 86.62
+
+
+def test_io_pressure_where_the_kernel_reports_none_is_none(tmp_path):
+    assert io_pressure(root=tmp_path) is None

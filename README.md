@@ -91,9 +91,13 @@ loginctl enable-linger "$USER"
 ```
 
 **Autostart.** m97 remembers which services were running, and when it starts, say at boot, it starts
-them again. It waits for the network first, since a service started before the machine has joined a
-trusted network would listen on this machine only. gufo comes first, and Open WebUI once gufo is up;
-likewise Raven-server, and raven-mcp once Raven-server is up.
+them again. It waits for NetworkManager to bring up its connections first, since a service started
+before the machine has joined a trusted network would listen on this machine only. gufo comes first, and
+Open WebUI once gufo is up; likewise Raven-server, and raven-mcp once Raven-server is up.
+
+- **The starts are spaced**, here and in Start all: while one service is starting, the next waits until
+  10 s have passed and the disk is not busy (I/O pressure under 50%). Loading gufo's model keeps the disk
+  busy for a couple of minutes, and a service started at boot meanwhile has taken about as long.
 
 - A service counts as wanted running once m97 sees it running, however it was started: from the page, or
   from a shell. It counts as wanted stopped once it has been down for half a minute while m97 runs.
@@ -160,8 +164,9 @@ switches between dark and light. From the top:
     - Start is refused while a service it needs is stopped, saying which to start first: Open WebUI needs
       gufo, and raven-mcp needs Raven-server.
   - **Start all** and **Stop all**, at the top of the card. Start all starts each stopped service after the
-    ones it needs: Open WebUI once gufo is up, raven-mcp once Raven-server is. Stop all stops them the other
-    way round, and leaves alone a service started outside m97. Each cancels the other while it waits.
+    ones it needs: Open WebUI once gufo is up, raven-mcp once Raven-server is, spacing the starts as
+    [autostart](#running-it) does. Stop all stops them the other way round, and leaves alone a service
+    started outside m97. Each cancels the other while it waits.
   - A Raven service run by hand, outside m97, shows as running, with the note "started outside m97". m97
     does not stop it: Stop says to stop it where it was started.
   - When a service fails to start, or stops by itself, the reason is shown under it, with its last log

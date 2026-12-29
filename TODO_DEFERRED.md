@@ -2,41 +2,6 @@
 
 <!-- New items go below this line. -->
 
-## Hold back a service's start while another is starting and the machine is heavily loaded
-
-*Cluster: services · Cost: ? · Gate: a design for "heavily loaded" · Filed: 2026-12-29*
-
-While gufo loads its model at autostart (about 130 s), whatever else starts then is slowed badly. Two cases on
-the AI server:
-
-- **Raven-server's Chrome launch** failed at 7 of 8 autostarts between 2026-12-19 and 12-28, each after
-  78–112 s, and fell back to Firefox. With gufo loaded and idle, it starts in under a second.
-- **raven-mcp's startup** took 122 s at the autostart of 2026-12-29, 100 s of it between initializing the
-  Raven client and serving, within gufo's load (01:59:40 to 02:01:53). The same steps take 0.6 s on the idle
-  machine. Chrome got through that time, having launched a second after the load began.
-
-**Direction (Juha, 2026-12-29):** don't start more services while at least one is already starting and the
-machine is heavily loaded. Rather than naming gufo as the heavy one, as an `after` entry would: there may be
-others later.
-
-**Measured on a restart of gufo, 2026-12-29 02:14–02:16:** the load is I/O. `/proc/pressure/io` `some avg10`
-went 0 → 13% at 5 s → 46% at 10 s → 68% at 20 s, then held at 85–87% for about 100 s, and fell off once
-gufo was ready (112 s). Memory pressure stayed at 0 throughout. 112 s of I/O stall had also accumulated
-since the boot, during which nothing else ran.
-
-**The stall needs a cold page cache, as far as one run says.** Raven-server and raven-mcp restarted during
-that load at 46% pressure, in 8 s and 2 s, Chrome included, with their files cached from minutes earlier. At
-boot, all of it comes from the disk, competing with gufo's reads. Not tested with dropped caches.
-
-**A design constraint that follows:** autostart starts everything at once, and the pressure takes 5–10 s
-to show. So a check of the pressure at the moment of a start sees none. The gate has to space the starts
-as well: start one, and the next once that one is ready or the pressure is low after a settling time.
-
-**Not `after`:** it means "needs". `_needs_missing` refuses a manual Start while a service in it is not
-running, so `after=("gufo",)` on Raven-server would keep it from being started by hand while gufo is down.
-
-Discovered while checking raven-mcp's tools in Open WebUI (2026-12-28/29).
-
 ## Retake the README screenshot and release 0.4.1, once the traffic chart has two weeks of data
 
 *Cluster: release · Cost: S · Gate: 2026-12-31, the first day the 14-day traffic chart is full · Filed: 2026-12-17*

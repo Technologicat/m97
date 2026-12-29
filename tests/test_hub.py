@@ -1,4 +1,5 @@
 import asyncio
+import time
 
 import pytest
 
@@ -12,7 +13,8 @@ RAVEN = {"raven-server": {"command": "/opt/raven/raven-server"}, "raven-mcp": {"
 def make_hub(monkeypatch, tmp_path, *, start, stop, overrides=None):
     """A hub whose services `start` and `stop` as given. A start or stop that succeeds sets the hub's state as
     podman's event, or a unit's going active or inactive, would; `services.state`, `services.unit_info`
-    and `services.listen_scope` answer from it, so that no test asks the real podman, systemd or kernel."""
+    and `services.listen_scope` answer from it, and the I/O pressure is unknown, so that no test asks the
+    real podman, systemd or kernel."""
     settings = merge(load("/nonexistent/settings.toml"), overrides or {})
     hub = hub_module.Hub(settings, state_path=tmp_path / "state.json")
 
@@ -45,6 +47,10 @@ def make_hub(monkeypatch, tmp_path, *, start, stop, overrides=None):
     monkeypatch.setattr(hub_module.services, "state", state)
     monkeypatch.setattr(hub_module.services, "unit_info", unit_info)
     monkeypatch.setattr(hub_module.services, "listen_scope", listen_scope)
+    # No pressure reading and no settling time: starts are spaced only in the tests about that.
+    monkeypatch.setattr(hub_module.sensors, "io_pressure", lambda: None)
+    monkeypatch.setattr(hub_module, "START_SETTLE", 0.0)
+    monkeypatch.setattr(hub_module, "START_POLL", 0.005)
 
     async def decision():
         return hub.access
@@ -852,3 +858,58 @@ def test_a_tick_reads_the_socket_tables_once_for_all_services(monkeypatch, tmp_p
     monkeypatch.setattr(hub_module.services, "answers", lambda url: True)
     asyncio.run(hub._tick())
     assert reads == [[3000, 5100, 8080, 8130]]
+
+
+def _timed_actions(events, *, load):
+    """Like `_logged_actions`, each event with the `time.monotonic()` it happened at."""
+    async def start(service, *, lan):
+        events.append((f"start {service.key}", time.monotonic()))
+        await asyncio.sleep(load)
+        events.append((f"ready {service.key}", time.monotonic()))
+
+    async def stop(service):
+        events.append((f"stop {service.key}", time.monotonic()))
+
+    return start, stop
+
+
+def _start_gufo_and_raven_server(monkeypatch, tmp_path, *, pressure, settle, load=0.1):
+    """Start all, gufo and Raven-server stopped; neither is in the other's `after`. Returns the timed events."""
+    events = []
+    start, stop = _timed_actions(events, load=load)
+
+    async def scenario():
+        hub = make_hub(monkeypatch, tmp_path, start=start, stop=stop, overrides=RAVEN)
+        monkeypatch.setattr(hub_module.sensors, "io_pressure", lambda: pressure)
+        monkeypatch.setattr(hub_module, "START_SETTLE", settle)
+        _set_running(hub, "openwebui")
+        _set_running(hub, "raven-mcp")
+        await hub.start_all()
+
+    asyncio.run(scenario())
+    return dict(events)
+
+
+def test_a_start_waits_while_another_starts_under_heavy_io(monkeypatch, tmp_path):
+    t = _start_gufo_and_raven_server(monkeypatch, tmp_path, pressure=87.0, settle=0.0)
+    assert t["start raven-server"] >= t["ready gufo"], "a start went ahead while another loaded the machine"
+
+
+def test_a_start_goes_ahead_while_another_starts_under_light_io(monkeypatch, tmp_path):
+    # The control for the one above: only the pressure differs.
+    t = _start_gufo_and_raven_server(monkeypatch, tmp_path, pressure=10.0, settle=0.0)
+    assert t["start raven-server"] < t["ready gufo"], "with light I/O, the second start should not wait"
+
+
+def test_an_unknown_pressure_does_not_hold_a_start_back(monkeypatch, tmp_path):
+    t = _start_gufo_and_raven_server(monkeypatch, tmp_path, pressure=None, settle=0.0)
+    assert t["start raven-server"] < t["ready gufo"]
+
+
+def test_a_start_waits_out_the_settling_time_before_reading_the_pressure(monkeypatch, tmp_path):
+    # Light I/O, so only the settling time holds the second start: long enough to see, short of the load.
+    t = _start_gufo_and_raven_server(monkeypatch, tmp_path, pressure=10.0, settle=0.05, load=0.2)
+    began = min(t["start gufo"], t["start raven-server"])
+    later = max(t["start gufo"], t["start raven-server"])
+    assert later - began >= 0.05, "the second start did not wait out the settling time"
+    assert later < max(t["ready gufo"], t["ready raven-server"]), "control: it went before the first was ready"

@@ -12,6 +12,7 @@ import pathlib
 __all__ = ["find_hwmon",
            "parse_proc_stat", "parse_meminfo",
            "parse_flat_keyed", "parse_drm_fdinfo", "cgroup_memory",
+           "parse_pressure", "io_pressure",
            "cpu_cores",
            "make_sampler"]
 
@@ -157,6 +158,30 @@ def cgroup_memory(cgroup, *, root="/"):
                 if maybe_client is not None:
                     clients[maybe_client[0]] = maybe_client[1]
     return {"ram": stat.get("anon", 0), "cache": stat.get("file", 0), "gtt": sum(clients.values())}
+
+
+def parse_pressure(text):
+    """The `some avg10` of a `/proc/pressure/*` file: the percentage of the last 10 s in which at least one task
+    waited for the resource. `None` if the text has no such line."""
+    for line in text.splitlines():
+        kind, _, fields = line.partition(" ")
+        if kind == "some":
+            for field in fields.split():
+                name, _, value = field.partition("=")
+                if name == "avg10":
+                    try:
+                        return float(value)
+                    except ValueError:
+                        return None
+    return None
+
+
+def io_pressure(*, root="/"):
+    """The machine's I/O pressure now, as `parse_pressure` gives it; `None` where the kernel does not report it."""
+    try:
+        return parse_pressure(pathlib.Path(root, "proc/pressure/io").read_text())
+    except OSError:
+        return None
 
 
 def cpu_cores(*, root="/"):

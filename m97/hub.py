@@ -27,6 +27,14 @@ logger = logging.getLogger(__name__)
 # every file descriptor of every process in the service.
 MEMORY_EVERY = 10.0
 
+# Spacing the starts of a sequence (autostart, start all): while another service is starting, the next one waits
+# until `START_SETTLE` seconds have passed since the last start began and the I/O pressure is below
+# `START_IO_PRESSURE` percent. Measured on the AI server: a model load holds the pressure at 85–87% for about
+# 100 s, and it takes 5–10 s to rise, so a start must also wait long enough for a heavy one to show.
+START_SETTLE = 10.0
+START_IO_PRESSURE = 50.0
+START_POLL = 1.0
+
 
 def _fetch(url, *, timeout=1.0):
     """GET `url`, returning the body as text, or `None` if it does not answer with 200."""
@@ -85,6 +93,7 @@ class Hub:
         self._crash = {key: "" for key in self.services}          # a crash seen live, not yet remembered
         self._autostart_pending = set()   # keys waiting for the network, to be started; count as starting
         self._sequence_task = None        # the autostart, start-all or stop-all under way, if any
+        self._last_start_t = None         # `time.monotonic()` when the latest start began
 
         # How the machine's time is spent, per day; beside the state file unless told otherwise.
         self._usage_path = pathlib.Path(usage_path or pathlib.Path(self._state_path).with_name("usage.json"))
@@ -171,6 +180,7 @@ class Hub:
         if self.action[key] is not None or key in self._restarting:
             return None
         task = self._action_tasks[key] = asyncio.create_task(self._act(key, "start"))
+        self._last_start_t = time.monotonic()
         return task
 
     def stop_service(self, key):
@@ -473,19 +483,49 @@ class Hub:
                 self._sequence_task = None
 
     async def _start_in_order(self, keys, *, note):
-        """Start `keys` at once, except that each waits until the services in its `after` that are also being
-        started have finished starting: Open WebUI is a front end to gufo, and raven-mcp to Raven-server.
+        """Start `keys`, each after the services in its `after` that are also being started have finished
+        starting: Open WebUI is a front end to gufo, and raven-mcp to Raven-server. Starts are also spaced:
+        while another service is starting, the next waits until the machine is not heavily loaded (see
+        `START_SETTLE` and `START_IO_PRESSURE`).
 
         `note` is shown beside each service's status meanwhile.
         """
+        # One start at a time through the spacing, so that two services waiting on the same load do not both
+        # go the moment it ends; the second then waits on the first's.
+        spacing = asyncio.Lock()
+
         async def start(key):
             # Checked afresh rather than from `status`: at boot, autostart runs before the first look at podman.
             if await services.state(self.services[key]) in ("running", "outside"):
                 return None
-            self.note[key] = note
-            return self.start_service(key)
+            async with spacing:
+                await self._wait_until_not_busy(key, note=note)
+                self.note[key] = note
+                return self.start_service(key)
         await self._in_order(keys, start, depends_on=lambda key: self.services[key].after,
                              waiting=lambda titles: f"{note}: waiting for {titles}")
+
+    def _starting(self, key):
+        """Whether `key` is starting: as its status says, or with a start or restart begun that has not yet run."""
+        # `start_service` only creates the task; `action` is set once the task first runs, so a check made in
+        # the same step as the start would otherwise find nothing starting.
+        maybe_task = self._action_tasks.get(key)
+        pending = maybe_task is not None and not maybe_task.done() and self.action[key] != "stop"
+        return self.status(key) == "starting" or pending
+
+    async def _wait_until_not_busy(self, key, *, note):
+        """Wait while another service is starting and the machine is heavily loaded; at once if neither."""
+        while True:
+            starting = [k for k in self.services if k != key and self._starting(k)]
+            if not starting:
+                return
+            # The pressure of a start that has just begun has not risen yet, so it is read only after the settling time.
+            if self._last_start_t is None or time.monotonic() - self._last_start_t >= START_SETTLE:
+                maybe_pressure = await asyncio.to_thread(sensors.io_pressure)
+                if maybe_pressure is None or maybe_pressure < START_IO_PRESSURE:
+                    return
+            self.note[key] = f"{note}: waiting while {', '.join(self.services[k].title for k in starting)} starts"
+            await asyncio.sleep(START_POLL)
 
     async def _stop_in_order(self, keys):
         """Stop `keys` at once, except that each waits until the services naming it in their `after` have stopped."""
