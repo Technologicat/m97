@@ -21,7 +21,7 @@ This project adheres to [semantic versioning](https://semver.org/). Dates are IS
 ### Changed
 
 - **The cards are grouped by theme**, each group starting a row of its own: CPU, GPU, and power and temperatures; then memory and network; then the model and generation, above the recent requests.
-- **Autostart and Start all space the starts**: while one service is starting, the next waits until 10 s have passed and the disk is not busy (I/O pressure under 50%).
+- **Autostart and Start all space the starts**: while one service is starting, the next waits until 10 s have passed and the disk is not busy (I/O pressure under 25%).
   - At boot, a service started while gufo loaded its model took a couple of minutes to come up, and Raven-server's Chrome often gave up and fell back to Firefox.
   - The service waiting says so beside its status: "autostart: waiting while gufo starts".
 

@@ -30,9 +30,10 @@ MEMORY_EVERY = 10.0
 # Spacing the starts of a sequence (autostart, start all): while another service is starting, the next one waits
 # until `START_SETTLE` seconds have passed since the last start began and the I/O pressure is below
 # `START_IO_PRESSURE` percent. Measured on the AI server: a model load holds the pressure at 85–87% for about
-# 100 s, and it takes 5–10 s to rise, so a start must also wait long enough for a heavy one to show.
+# 100 s, rising through 13% at 5 s and 46% at 10 s; idle, it is 0. So a start waits long enough for a heavy
+# one to show, and the threshold sits well under where a load stands at the end of that wait.
 START_SETTLE = 10.0
-START_IO_PRESSURE = 50.0
+START_IO_PRESSURE = 25.0
 START_POLL = 1.0
 
 

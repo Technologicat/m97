@@ -96,7 +96,7 @@ before the machine has joined a trusted network would listen on this machine onl
 Open WebUI once gufo is up; likewise Raven-server, and raven-mcp once Raven-server is up.
 
 - **The starts are spaced**, here and in Start all: while one service is starting, the next waits until
-  10 s have passed and the disk is not busy (I/O pressure under 50%). Loading gufo's model keeps the disk
+  10 s have passed and the disk is not busy (I/O pressure under 25%). Loading gufo's model keeps the disk
   busy for a couple of minutes, and a service started at boot meanwhile has taken about as long.
 
 - A service counts as wanted running once m97 sees it running, however it was started: from the page, or
