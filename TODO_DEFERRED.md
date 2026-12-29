@@ -2,26 +2,27 @@
 
 <!-- New items go below this line. -->
 
-## Start Raven-server after gufo has loaded its model
+## Hold back a service's start while another is starting and the machine is heavily loaded
 
-*Cluster: services · Cost: S · Gate: one autostart with Raven's new driver log first, to confirm the cause · Filed: 2026-12-29*
+*Cluster: services · Cost: ? · Gate: a design for "heavily loaded" · Filed: 2026-12-29*
 
-Raven-server's websearch failed to start Chrome at 7 of 8 autostarts on the AI server between 2026-12-19 and
-12-28. Each attempt gave up after 78–112 s and fell back to Firefox, so raven-mcp came up 1.5–2 minutes
-late. Each time, gufo began loading its model in the same second. Restarted from m97 with gufo loaded and
-idle (2026-12-29), Chrome started in under a second, as it does from a shell. So contention with the model
-load is the likely cause, not yet confirmed.
+While gufo loads its model at autostart (about 130 s), whatever else starts then is slowed badly. Two cases on
+the AI server:
 
-**The fix is one line in `services.raven_server_service`: `after=("gufo",)`**, as Open WebUI has, plus a clause
-in `Hub._start_in_order`'s docstring and a test. `after` only orders the starts: a gufo that fails to start
-does not keep Raven-server from starting (`_in_order` gathers with `return_exceptions=True`). Juha's
-suggested direction (2026-12-29): the other services wait while gufo loads.
+- **Raven-server's Chrome launch** failed at 7 of 8 autostarts between 2026-12-19 and 12-28, each after
+  78–112 s, and fell back to Firefox. With gufo loaded and idle, it starts in under a second.
+- **raven-mcp's startup** took 122 s at the autostart of 2026-12-29, 100 s of it between initializing the
+  Raven client and serving, within gufo's load (01:59:40 to 02:01:53). The same steps take 0.6 s on the idle
+  machine. Chrome got through that time, having launched a second after the load began.
 
-**Why the gate:** Raven now logs why Chrome failed to start (Raven `416e997d`). With the fix in place, Chrome
-probably stops failing, and that log never shows the reason. So read it at one autostart first:
-`journalctl --user -u m97-raven-server | grep "Chrome unavailable"`.
+**Direction (Juha, 2026-12-29):** don't start more services while at least one is already starting and the
+machine is heavily loaded. Rather than naming gufo as the heavy one, as an `after` entry would: there may be
+others later.
 
-Discovered while checking raven-mcp's tools in Open WebUI (2026-12-29).
+**Not `after`:** it means "needs". `_needs_missing` refuses a manual Start while a service in it is not
+running, so `after=("gufo",)` on Raven-server would keep it from being started by hand while gufo is down.
+
+Discovered while checking raven-mcp's tools in Open WebUI (2026-12-28/29).
 
 ## Retake the README screenshot and release 0.4.1, once the traffic chart has two weeks of data
 
