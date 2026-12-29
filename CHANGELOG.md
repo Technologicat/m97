@@ -22,6 +22,10 @@ This project adheres to [semantic versioning](https://semver.org/). Dates are IS
 
 - **The cards are grouped by theme**, each group starting a row of its own: CPU, GPU, and power and temperatures; then memory and network; then the model and generation, above the recent requests.
 
+### Fixed
+
+- **Autostart waits until NetworkManager has brought up all its connections**, not only the first one. On a machine with a cable and Wi-Fi, the services could start on the one that came up first, and serve this machine only, when it was the Wi-Fi that made the network trusted.
+
 ## 0.4.0 — Quoth the Raven — 2026-12-10
 
 ### Added

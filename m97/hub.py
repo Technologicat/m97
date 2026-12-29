@@ -407,11 +407,11 @@ class Hub:
             except OSError as exc:
                 logger.warning(f"{self._state_path}: could not save which services should run: {exc}")
 
-    async def _autostart(self, *, network_timeout=120.0, poll=2.0):
-        """Start the services that were running when m97 last ran, once the network is up.
+    async def _autostart(self, *, network_timeout=120.0):
+        """Start the services that were running when m97 last ran, once NetworkManager has brought up its connections.
 
-        Waiting matters because the network decides where they listen: started before NetworkManager has
-        connected, there is no trusted network yet, and gufo would serve this machine only.
+        Waiting matters because the network decides where they listen: started before the trusted connection
+        is up, gufo would serve this machine only, even when another connection came up first.
         """
         targets = [key for key, want in self.want.items() if want == "running"]
         if not targets:
@@ -419,14 +419,8 @@ class Hub:
         for key in targets:
             self.note[key] = "autostart: waiting for the network"
         self._autostart_pending.update(targets)
-        deadline = time.monotonic() + network_timeout
-        while time.monotonic() < deadline:
-            connections = await asyncio.to_thread(access.active_connections)
-            if any(not address.ip.is_loopback for _, addresses in connections for address in addresses):
-                break
-            await asyncio.sleep(poll)
-        else:
-            logger.warning(f"no network after {network_timeout:.0f} s; starting anyway")
+        if not await asyncio.to_thread(access.network_started, network_timeout):
+            logger.warning(f"NetworkManager not started up after {network_timeout:.0f} s; starting anyway")
         logger.info(f"autostart: {', '.join(targets)}, which were running when m97 last ran")
         await self._run_sequence(self._start_in_order(targets, note="autostart"))
 

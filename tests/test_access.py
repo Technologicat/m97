@@ -1,8 +1,9 @@
 import ipaddress
+import subprocess
 
 import pytest
 
-from m97.access import (decide, is_local, make_rate_limiter, parse_active_connections, parse_addresses,
+from m97.access import (decide, is_local, make_rate_limiter, network_started, parse_active_connections, parse_addresses,
                         pin_matches, read_token, token_matches, token_path, trusted_network, write_token)
 
 HOME_UUID = "11111111-1111-1111-1111-111111111111"
@@ -139,3 +140,34 @@ def test_token_matches():
     assert not token_matches("abc", None)
     assert not token_matches(None, "")
     assert not token_matches("", "")
+
+
+class TestNetworkStarted:
+    """Waiting for NetworkManager's startup, through `nm-online`, whose exit code is the answer."""
+
+    @staticmethod
+    def _run_returning(monkeypatch, *, returncode=0, raises=None):
+        calls = []
+
+        def run(args, **kwargs):
+            calls.append(args)
+            if raises is not None:
+                raise raises
+            return subprocess.CompletedProcess(args, returncode, "", "")
+        monkeypatch.setattr(subprocess, "run", run)
+        return calls
+
+    def test_startup_complete_is_true(self, monkeypatch):
+        calls = self._run_returning(monkeypatch, returncode=0)
+        assert network_started(120) is True
+        assert calls == [["nm-online", "--wait-for-startup", "--quiet", "--timeout", "120"]]
+
+    def test_a_timeout_is_false(self, monkeypatch):
+        self._run_returning(monkeypatch, returncode=1)
+        assert network_started(120) is False
+
+    def test_no_networkmanager_is_false_and_logged(self, monkeypatch, caplog):
+        self._run_returning(monkeypatch, raises=FileNotFoundError("nm-online"))
+        with caplog.at_level("WARNING"):
+            assert network_started(120) is False
+        assert "startup is complete" in caplog.text

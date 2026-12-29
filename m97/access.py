@@ -18,7 +18,7 @@ import secrets
 import subprocess
 import time
 
-__all__ = ["active_connections", "parse_active_connections", "parse_addresses",
+__all__ = ["active_connections", "parse_active_connections", "parse_addresses", "network_started",
            "trusted_network",
            "pin_matches", "make_rate_limiter",
            "Decision", "decide",
@@ -73,6 +73,22 @@ def active_connections():
     except (OSError, subprocess.SubprocessError) as exc:
         logger.warning(f"could not ask NetworkManager for the active connections, so no network is trusted: {exc}")
         return []
+
+
+def network_started(timeout):
+    """Wait until NetworkManager has finished bringing up the connections it starts at boot; at once if it has.
+
+    Returns whether it finished within `timeout` seconds. `False` also if NetworkManager is not there to ask.
+    """
+    # Which network is trusted is decided from the active connections, so a decision taken while some are
+    # still coming up can go the wrong way: one connection up, the trusted one a few seconds behind it.
+    try:
+        result = subprocess.run(["nm-online", "--wait-for-startup", "--quiet", "--timeout", str(int(timeout))],
+                                capture_output=True, text=True, timeout=timeout + 5)
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning(f"could not ask NetworkManager whether its startup is complete: {exc}")
+        return False
+    return result.returncode == 0
 
 
 def trusted_network(networks, connections):

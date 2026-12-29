@@ -148,8 +148,7 @@ def test_autostart_starts_gufo_first_and_open_webui_after_it(monkeypatch, tmp_pa
     async def scenario():
         hub = make_hub(monkeypatch, tmp_path, start=start, stop=nothing)
         monkeypatch.setattr(hub_module.services, "container_state", nothing)
-        monkeypatch.setattr(hub_module.access, "active_connections", lambda: [("uuid", [
-            hub_module.access.ipaddress.ip_interface("192.168.1.5/24")])])
+        monkeypatch.setattr(hub_module.access, "network_started", lambda timeout: True)
         hub.want = {"openwebui": "running", "gufo": "running"}
         await hub._autostart()
         await asyncio.gather(*hub._action_tasks.values())
@@ -321,8 +320,7 @@ def test_autostart_brings_up_raven_server_before_raven_mcp(monkeypatch, tmp_path
 
     async def scenario():
         hub = make_hub(monkeypatch, tmp_path, start=start, stop=nothing, overrides=RAVEN)
-        monkeypatch.setattr(hub_module.access, "active_connections", lambda: [("uuid", [
-            hub_module.access.ipaddress.ip_interface("192.168.1.5/24")])])
+        monkeypatch.setattr(hub_module.access, "network_started", lambda timeout: True)
         hub.want = {"raven-mcp": "running", "raven-server": "running", "gufo": None, "openwebui": None}
         await hub._autostart()
 
@@ -455,6 +453,48 @@ def _logged_actions(events, *, load=0.05):
 
 def _set_running(hub, key):
     hub.state[key], hub.ready[key], hub.ready_known[key] = "running", True, True
+
+
+async def _no_container(*args, **kwargs):
+    return None
+
+
+def test_autostart_waits_for_networkmanager_before_starting_anything(monkeypatch, tmp_path):
+    events = []
+    start, stop = _logged_actions(events, load=0)
+
+    def network_started(timeout):
+        events.append("network started")
+        return True
+
+    async def scenario():
+        hub = make_hub(monkeypatch, tmp_path, start=start, stop=stop)
+        monkeypatch.setattr(hub_module.access, "network_started", network_started)
+        monkeypatch.setattr(hub_module.services, "container_state", _no_container)
+        hub.want = {"gufo": "running", "openwebui": None}
+        await hub._autostart()
+        await asyncio.gather(*hub._action_tasks.values())
+
+    asyncio.run(scenario())
+    assert events[:2] == ["network started", "start gufo"]
+
+
+def test_autostart_starts_anyway_when_networkmanager_does_not_finish(monkeypatch, tmp_path, caplog):
+    events = []
+    start, stop = _logged_actions(events, load=0)
+
+    async def scenario():
+        hub = make_hub(monkeypatch, tmp_path, start=start, stop=stop)
+        monkeypatch.setattr(hub_module.access, "network_started", lambda timeout: False)
+        monkeypatch.setattr(hub_module.services, "container_state", _no_container)
+        hub.want = {"gufo": "running", "openwebui": None}
+        await hub._autostart()
+        await asyncio.gather(*hub._action_tasks.values())
+
+    with caplog.at_level("WARNING"):
+        asyncio.run(scenario())
+    assert "start gufo" in events
+    assert "starting anyway" in caplog.text
 
 
 def test_start_all_starts_the_stopped_services_each_after_those_it_needs(monkeypatch, tmp_path):
