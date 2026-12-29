@@ -6,6 +6,10 @@ This project adheres to [semantic versioning](https://semver.org/). Dates are IS
 
 ---
 
+## 0.5.1 (in progress)
+
+*No user-visible changes yet.*
+
 ## 0.5.0 — Owl service — 2026-12-29
 
 ### Added
