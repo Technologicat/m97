@@ -19,6 +19,19 @@ the AI server:
 machine is heavily loaded. Rather than naming gufo as the heavy one, as an `after` entry would: there may be
 others later.
 
+**Measured on a restart of gufo, 2026-12-29 02:14–02:16:** the load is I/O. `/proc/pressure/io` `some avg10`
+went 0 → 13% at 5 s → 46% at 10 s → 68% at 20 s, then held at 85–87% for about 100 s, and fell off once
+gufo was ready (112 s). Memory pressure stayed at 0 throughout. 112 s of I/O stall had also accumulated
+since the boot, during which nothing else ran.
+
+**The stall needs a cold page cache, as far as one run says.** Raven-server and raven-mcp restarted during
+that load at 46% pressure, in 8 s and 2 s, Chrome included, with their files cached from minutes earlier. At
+boot, all of it comes from the disk, competing with gufo's reads. Not tested with dropped caches.
+
+**A design constraint that follows:** autostart starts everything at once, and the pressure takes 5–10 s
+to show. So a check of the pressure at the moment of a start sees none. The gate has to space the starts
+as well: start one, and the next once that one is ready or the pressure is low after a settling time.
+
 **Not `after`:** it means "needs". `_needs_missing` refuses a manual Start while a service in it is not
 running, so `after=("gufo",)` on Raven-server would keep it from being started by hand while gufo is down.
 
