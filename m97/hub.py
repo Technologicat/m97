@@ -253,6 +253,10 @@ class Hub:
                 # Before `action` is cleared: no event says a unit changed, and until this is read, the state
                 # would be computed from the unit's state before the action.
                 await self._refresh_unit(key)
+            if verb == "start" and not error:
+                # `services.start` returned once the service was ready; without this, the status would say
+                # "starting" until the next refresh asked again.
+                self.ready[key] = self.ready_known[key] = True
         except asyncio.CancelledError:
             raise  # a stop took over; it clears `action` itself
         except Exception as exc:  # the page must hear about it, whatever it was

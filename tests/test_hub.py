@@ -1,5 +1,7 @@
 import asyncio
 
+import pytest
+
 from m97 import hub as hub_module
 from m97.settings import load, merge
 
@@ -223,8 +225,7 @@ def test_restart_stops_then_starts_and_stays_wanted_running(monkeypatch, tmp_pat
 
     hub, outcome = asyncio.run(scenario())
     assert events == ["stop", "start"]
-    # Running, as the fake start leaves it; with no sampling loop here to check readiness, `unknown`.
-    assert outcome == ("unknown", "")
+    assert outcome == ("running", "")
     assert hub._restarting == set()
 
 
@@ -711,6 +712,23 @@ def test_a_start_is_refused_when_the_start_it_waited_for_fails(monkeypatch, tmp_
     assert "start openwebui" not in events
     assert outcome == ("stopped", "Open WebUI needs gufo: start gufo first, or use Start all.")
     assert hub.error["gufo"] == "gufo: out of memory"
+
+
+@pytest.mark.parametrize("verb", ["start", "restart"])
+def test_a_finished_start_reports_the_service_running(monkeypatch, tmp_path, verb):
+    # `services.start` returns once the service is ready, so the answer need not wait for the next refresh.
+    events = []
+    start, logged_stop = _logged_actions(events, load=0)
+
+    async def stop(service):
+        await logged_stop(service)
+        hub.ready[service.key] = hub.ready_known[service.key] = False   # as podman's event of the stop does
+
+    hub = make_hub(monkeypatch, tmp_path, start=start, stop=stop)
+    if verb == "restart":
+        hub.state["gufo"], hub.ready["gufo"], hub.ready_known["gufo"] = "running", True, True
+    assert asyncio.run(hub.run_action("gufo", verb)) == ("running", "")
+    assert "ready gufo" in events
 
 
 def test_a_start_goes_ahead_when_what_it_needs_runs_outside_m97(monkeypatch, tmp_path):

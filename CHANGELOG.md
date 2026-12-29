@@ -25,6 +25,7 @@ This project adheres to [semantic versioning](https://semver.org/). Dates are IS
 ### Fixed
 
 - **Autostart waits until NetworkManager has brought up all its connections**, not only the first one. On a machine with a cable and Wi-Fi, the services could start on the one that came up first, and serve this machine only, when it was the Wi-Fi that made the network trusted.
+- **`m97 gufo start` and `restart` report the service running once it is**, instead of "starting" until the page's next refresh. Likewise for the other services, and for the page's buttons.
 
 ## 0.4.0 — Quoth the Raven — 2026-12-10
 
